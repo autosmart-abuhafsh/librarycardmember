@@ -1,0 +1,6 @@
+{
+  "name": "Autosmart Member Hub",
+  "description": "Portal keanggotaan digital resmi Autosmart Education Service untuk manajemen member, perpustakaan URL terpadu, dan Digital Member Card CR80.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
