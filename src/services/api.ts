@@ -173,6 +173,12 @@ async function request<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Backend API tidak tersedia. Jika menggunakan Vercel.app, hubungkan Google Apps Script Web App terlebih dahulu.'
+    );
+  }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 
   if (!res.ok) {
@@ -216,12 +222,12 @@ export const api = {
       gasPayload: payload,
     }),
 
-  login: (identifier: string, password: string) =>
+  login: (identifier: string, password: string, portal: 'admin' | 'member' = 'member') =>
     request<AuthResponse>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({ identifier, password, portal }),
       gasAction: 'login',
-      gasPayload: { identifier, password },
+      gasPayload: { identifier, password, portal },
     }),
 
   me: () =>

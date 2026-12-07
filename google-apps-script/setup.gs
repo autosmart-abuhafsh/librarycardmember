@@ -105,6 +105,7 @@ function setupAutosmartDatabase() {
   seedInitialSettings_(ss);
   seedInitialCategories_(ss);
   seedInitialLibrary_(ss);
+  seedAdminFromProperties_(ss);
 
   var summary = {
     ok: true,
@@ -116,6 +117,96 @@ function setupAutosmartDatabase() {
   };
   Logger.log(JSON.stringify(summary, null, 2));
   return summary;
+}
+
+/**
+ * Opsional: Mengatur / menyinkronkan akun Admin dari Script Properties
+ * (ADMIN_DEFAULT_USERNAME & ADMIN_DEFAULT_PASSWORD) atau dipanggil manual
+ * melalui setupAdminAccount(username, password, fullName).
+ */
+function seedAdminFromProperties_(ss) {
+  var props = PropertiesService.getScriptProperties();
+  var username = String(props.getProperty('ADMIN_DEFAULT_USERNAME') || '').trim();
+  var password = String(props.getProperty('ADMIN_DEFAULT_PASSWORD') || '');
+  var fullName = String(props.getProperty('ADMIN_DEFAULT_FULLNAME') || username || 'Administrator Autosmart').trim();
+  if (!username || password.length < 6) return;
+  upsertAdminInSheet_(ss, username, password, fullName);
+}
+
+function setupAdminAccount(username, password, fullName) {
+  var cleanUser = String(username || '').trim();
+  var cleanPass = String(password || '');
+  var cleanName = String(fullName || cleanUser || 'Administrator Autosmart').trim();
+  if (!cleanUser || cleanPass.length < 6) {
+    throw new Error('Username wajib diisi dan password minimal 6 karakter.');
+  }
+  var ss = resolveOrCreateSpreadsheet_();
+  return upsertAdminInSheet_(ss, cleanUser, cleanPass, cleanName);
+}
+
+function hashSetupPassword_(password) {
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  var current = salt + ':' + password;
+  for (var i = 0; i < 600; i++) {
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + current + ':' + password, Utilities.Charset.UTF_8);
+    var hex = [];
+    for (var j = 0; j < digest.length; j++) {
+      var b = digest[j] < 0 ? digest[j] + 256 : digest[j];
+      var h = b.toString(16);
+      hex.push(h.length === 1 ? '0' + h : h);
+    }
+    current = hex.join('');
+  }
+  return 'sha256$' + salt + '$' + current;
+}
+
+function upsertAdminInSheet_(ss, username, password, fullName) {
+  var sheet = ss.getSheetByName('users');
+  if (!sheet) throw new Error('Sheet users belum dibuat. Jalankan setupAutosmartDatabase() dulu.');
+  var now = new Date().toISOString();
+  var today = now.slice(0, 10);
+  var passwordHash = hashSetupPassword_(password);
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow >= 2) {
+    var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+    var headers = values[0].map(function (h) { return String(h || '').trim(); });
+    var userIdx = headers.indexOf('username');
+    var roleIdx = headers.indexOf('role');
+    var passIdx = headers.indexOf('passwordHash');
+    var nameIdx = headers.indexOf('fullName');
+    var statusIdx = headers.indexOf('status');
+    var updIdx = headers.indexOf('updatedAt');
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][userIdx]).toLowerCase() === username.toLowerCase()) {
+        values[r][passIdx] = passwordHash;
+        values[r][roleIdx] = 'admin';
+        values[r][statusIdx] = 'Active';
+        values[r][nameIdx] = fullName;
+        values[r][updIdx] = now;
+        sheet.getRange(r + 1, 1, 1, lastCol).setValues([values[r]]);
+        return { ok: true, updated: true, username: username };
+      }
+    }
+  }
+  sheet.appendRow([
+    'admin-' + Utilities.getUuid().slice(0, 8),
+    'ADMIN-0001',
+    username.toLowerCase(),
+    fullName,
+    '',
+    '',
+    '',
+    'admin',
+    passwordHash,
+    'Administrator',
+    today,
+    '2099-12-31',
+    'Active',
+    now,
+    now,
+  ]);
+  return { ok: true, created: true, username: username };
 }
 
 function resolveOrCreateSpreadsheet_() {

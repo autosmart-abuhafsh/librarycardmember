@@ -43,6 +43,20 @@ export function isValidGasWebAppUrl(rawUrl: string): boolean {
   }
 }
 
+export function isAdminPortalPath(pathname: string, search = ''): boolean {
+  const cleanPath = pathname.trim().toLowerCase().replace(/\/+$/, '') || '/';
+  if (cleanPath === '/admin' || cleanPath === '/admin-login') return true;
+  if (search) {
+    try {
+      const params = new URLSearchParams(search);
+      if (params.get('portal')?.toLowerCase() === 'admin') return true;
+    } catch {
+      // Ignore malformed query strings
+    }
+  }
+  return false;
+}
+
 export function normalizeUsername(input: string): string {
   return input
     .trim()

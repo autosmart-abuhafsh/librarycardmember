@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import type { AppSettings, UserProfile } from './types';
-import { api, setAuthToken, setOnUnauthorized } from './services/api';
-import { OFFICIAL_LOGO_PATH } from './utils/domain';
+import { api, isGasModeActive, setAuthToken, setOnUnauthorized } from './services/api';
+import { isAdminPortalPath, OFFICIAL_LOGO_PATH } from './utils/domain';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AdminLayout } from './components/AdminLayout';
-import { LoginView } from './components/LoginView';
+import { LoginView, type LoginPortalMode } from './components/LoginView';
 import { MemberLayout } from './components/MemberLayout';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SplashLoader } from './components/SplashLoader';
@@ -35,6 +35,12 @@ function AppShell() {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
+  const [backendNeedsGas, setBackendNeedsGas] = useState(false);
+  const [loginPortal, setLoginPortal] = useState<LoginPortalMode>(() =>
+    typeof window !== 'undefined' && isAdminPortalPath(window.location.pathname, window.location.search)
+      ? 'admin'
+      : 'member'
+  );
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
 
   const loadBranding = useCallback(async () => {
@@ -43,8 +49,11 @@ function AppShell() {
       setSettings(res.settings);
       setNeedsAdminSetup(res.needsAdminSetup);
       setPasscodeRequired(res.passcodeRequired);
+      setBackendNeedsGas(false);
     } catch {
-      // Keep safe defaults if server is starting
+      // On static hosting (e.g. Vercel.app) without VITE_GAS_WEB_APP_URL set yet,
+      // flag backendNeedsGas so Admin Portal can connect Google Apps Script directly.
+      setBackendNeedsGas(!isGasModeActive());
     } finally {
       setBootLoading(false);
     }
@@ -60,17 +69,42 @@ function AppShell() {
     return () => setOnUnauthorized(null);
   }, [loadBranding]);
 
+  useEffect(() => {
+    const onPopState = () => {
+      setLoginPortal(
+        isAdminPortalPath(window.location.pathname, window.location.search) ? 'admin' : 'member'
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleSwitchPortal = useCallback((mode: LoginPortalMode) => {
+    setLoginPortal(mode);
+    if (typeof window !== 'undefined') {
+      const targetPath = mode === 'admin' ? '/admin' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+  }, []);
+
   const handleAuthSuccess = (token: string, user: UserProfile) => {
     setAuthToken(token);
     setCurrentUser(user);
     setNeedsAdminSetup(false);
+    setBackendNeedsGas(false);
     setSplashMode('portal');
   };
 
   const handleLogout = () => {
+    const wasAdmin = currentUser?.role === 'admin';
     setAuthToken(null);
     setCurrentUser(null);
     setSplashMode(null);
+    if (wasAdmin) {
+      handleSwitchPortal('admin');
+    }
     loadBranding();
   };
 
@@ -111,8 +145,12 @@ function AppShell() {
           {!currentUser ? (
             <LoginView
               settings={settings}
+              portalMode={loginPortal}
               needsAdminSetup={needsAdminSetup}
               passcodeRequired={passcodeRequired}
+              backendNeedsGas={backendNeedsGas}
+              onSwitchPortal={handleSwitchPortal}
+              onGasConnected={loadBranding}
               onAuthSuccess={handleAuthSuccess}
             />
           ) : currentUser.role === 'admin' ? (

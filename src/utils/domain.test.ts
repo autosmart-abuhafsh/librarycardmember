@@ -9,6 +9,7 @@ import {
   generateNextMemberId,
   generateSecureInitialPassword,
   getMemberCardReadiness,
+  isAdminPortalPath,
   isValidGasWebAppUrl,
   isValidHttpUrl,
   normalizeMemberId,
@@ -33,6 +34,15 @@ test('isValidGasWebAppUrl accepts valid Google Apps Script HTTPS URLs and reject
   assert.equal(isValidGasWebAppUrl('http://script.google.com/macros/s/abc/exec'), false);
   assert.equal(isValidGasWebAppUrl('https://evil.example.com/macros/s/abc/exec'), false);
   assert.equal(isValidGasWebAppUrl(''), false);
+});
+
+test('isAdminPortalPath identifies /admin routes and ?portal=admin cleanly', () => {
+  assert.equal(isAdminPortalPath('/admin'), true);
+  assert.equal(isAdminPortalPath('/admin/'), true);
+  assert.equal(isAdminPortalPath('/admin-login'), true);
+  assert.equal(isAdminPortalPath('/', '?portal=admin'), true);
+  assert.equal(isAdminPortalPath('/'), false);
+  assert.equal(isAdminPortalPath('/member'), false);
 });
 
 test('normalizeMemberId and normalizeUsername sanitize inputs cleanly', () => {

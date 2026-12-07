@@ -719,8 +719,8 @@ function handleBootstrapAdmin_(payload) {
   var password = toStr_(payload.password);
   var email = toStr_(payload.email).trim();
 
-  if (!fullName || !username || password.length < 8) {
-    throw httpError_(400, 'Nama lengkap, username, dan password (minimal 8 karakter) wajib diisi.');
+  if (!fullName || !username || password.length < 6) {
+    throw httpError_(400, 'Nama lengkap, username, dan password (minimal 6 karakter) wajib diisi.');
   }
 
   var now = new Date().toISOString();
@@ -728,8 +728,8 @@ function handleBootstrapAdmin_(payload) {
   var uid = 'admin-' + Utilities.getUuid().slice(0, 8);
   var adminRow = {
     uid: uid,
-    memberId: 'ADM-' + username.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8),
-    username: username,
+    memberId: 'ADMIN-0001',
+    username: username.toLowerCase(),
     fullName: fullName,
     email: email,
     phone: '',
@@ -755,6 +755,7 @@ function handleBootstrapAdmin_(payload) {
 function handleLogin_(payload) {
   var identifier = toStr_(payload.identifier).trim().toLowerCase();
   var password = toStr_(payload.password);
+  var portal = toStr_(payload.portal) === 'admin' ? 'admin' : 'member';
   if (!identifier || !password) {
     throw httpError_(400, 'ID Member / Username dan password wajib diisi.');
   }
@@ -775,6 +776,9 @@ function handleLogin_(payload) {
 
   if (!matched || !verifyPassword_(password, matched.passwordHash)) {
     throw httpError_(401, 'ID Member / Username atau password salah.');
+  }
+  if (portal === 'admin' && matched.role !== 'admin') {
+    throw httpError_(403, 'Akses ditolak: Portal ini khusus Administrator Autosmart. Gunakan portal login Member.');
   }
   if (matched.role === 'member' && matched.status !== 'Active') {
     throw httpError_(403, 'Akun Anda berstatus ' + matched.status + '. Silakan hubungi Admin Autosmart.');

@@ -110,6 +110,43 @@ function isAdminSetupNeeded(): boolean {
   return row.count === 0;
 }
 
+function syncEnvDefaultAdmin(): void {
+  const rawUsername = process.env.ADMIN_DEFAULT_USERNAME?.trim() ?? '';
+  const rawPassword = process.env.ADMIN_DEFAULT_PASSWORD ?? '';
+  if (!rawUsername || rawPassword.length < 6) return;
+
+  const username = normalizeUsername(rawUsername);
+  if (username.length < 3) return;
+
+  const now = new Date().toISOString();
+  const joinDate = now.slice(0, 10);
+  const passwordHash = hashPassword(rawPassword);
+
+  const existing = db
+    .prepare("SELECT * FROM users WHERE LOWER(username) = ? OR memberId = 'ADMIN-0001' LIMIT 1")
+    .get(username) as DbUserRow | undefined;
+
+  if (existing) {
+    db.prepare(
+      "UPDATE users SET username = ?, passwordHash = ?, role = 'admin', status = 'Active', updatedAt = ? WHERE uid = ?"
+    ).run(username, passwordHash, now, existing.uid);
+    return;
+  }
+
+  const uid = `usr-${crypto.randomUUID()}`;
+  db.prepare(`
+    INSERT INTO users (
+      uid, memberId, username, passwordHash, fullName, email, phone, photoURL,
+      role, memberCategory, joinDate, expiryDate, status, createdAt, updatedAt
+    ) VALUES (?, 'ADMIN-0001', ?, ?, ?, '', '', '', 'admin', 'Administrator', ?, '', 'Active', ?, ?)
+  `).run(uid, username, passwordHash, rawUsername, joinDate, now, now);
+
+  const createdRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as unknown as DbUserRow;
+  ensureMemberCardForUser(sanitizeUser(createdRow));
+}
+
+syncEnvDefaultAdmin();
+
 // Health & Public Branding
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok' });
@@ -193,6 +230,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : '';
   const password = typeof body.password === 'string' ? body.password : '';
+  const portal = body.portal === 'admin' ? 'admin' : 'member';
 
   if (!identifier || !password) {
     res.status(400).json({ error: 'ID Member / Username dan Password wajib diisi.' });
@@ -208,6 +246,13 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 
   if (!userRow || !verifyPassword(password, userRow.passwordHash)) {
     res.status(401).json({ error: 'ID Member / Username atau Password salah.' });
+    return;
+  }
+
+  if (portal === 'admin' && userRow.role !== 'admin') {
+    res.status(403).json({
+      error: 'Akses ditolak: Portal ini khusus Administrator Autosmart. Gunakan portal login Member.',
+    });
     return;
   }
 
