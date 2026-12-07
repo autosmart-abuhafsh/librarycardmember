@@ -2,12 +2,19 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>AUTOSMART MEMBER HUB — Digital Membership Portal</title>
     <meta
       name="description"
       content="Portal digital resmi anggota Autosmart Education Service untuk akses Library URL penting, profil keanggotaan, dan Digital Member Card."
     />
+    <meta name="theme-color" content="#5DB9EA" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Autosmart" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:title" content="AUTOSMART MEMBER HUB — Digital Membership Portal" />
     <meta
       property="og:description"
@@ -21,8 +28,19 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('autosmart_theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (saved === 'dark' || (!saved && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-white text-[#35373B] antialiased selection:bg-[#5DB9EA]/20 selection:text-[#35373B]">
+  <body class="bg-white text-[#35373B] antialiased selection:bg-[#5DB9EA]/20 selection:text-[#35373B] dark:bg-slate-950 dark:text-slate-100 dark:selection:bg-[#5DB9EA]/30 dark:selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

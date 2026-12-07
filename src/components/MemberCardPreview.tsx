@@ -337,9 +337,9 @@ export function MemberCardToolbox({
 
   if (!readiness.ready) {
     return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
         <div className="flex items-start gap-2.5">
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
           <div>
             <p className="font-semibold">Data Member Card Belum Lengkap</p>
             <p className="mt-1 text-xs leading-relaxed">
@@ -378,7 +378,7 @@ export function MemberCardToolbox({
           type="button"
           disabled={busyFormat !== null}
           onClick={() => runExport('JPG 300 DPI', () => downloadMemberCardJpg({ user, card, settings }))}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#35373B] transition-colors hover:bg-slate-50 disabled:opacity-60"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#35373B] transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
         >
           {busyFormat === 'JPG 300 DPI' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileImage className="h-4 w-4 text-[#5DB9EA]" />}
           Download JPG
@@ -387,27 +387,29 @@ export function MemberCardToolbox({
         <button
           type="button"
           onClick={() => setShowPrintPanel((prev) => !prev)}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-[#EAF6FD]/70 px-4 py-2.5 text-xs font-semibold text-[#35373B] transition-colors hover:bg-[#EAF6FD]"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-[#EAF6FD]/70 px-4 py-2.5 text-xs font-semibold text-[#35373B] transition-colors hover:bg-[#EAF6FD] dark:border-slate-700 dark:bg-sky-950/60 dark:text-slate-100 dark:hover:bg-sky-900/60"
         >
-          <Printer className="h-4 w-4 text-[#35373B]" />
-          Opsi Cetak & Layout A4
+          <Printer className="h-4 w-4 text-[#35373B] dark:text-[#5DB9EA]" />
+          Opsi Cetak &amp; Layout A4
         </button>
       </div>
 
-      <p className="font-mono-tabular text-xs text-slate-500">
+      <p className="font-mono-tabular text-xs text-slate-500 dark:text-slate-400">
         Standar Ukuran CR80 ({CR80_MM.width} × {CR80_MM.height} mm) · Resolusi Ekspor 300 DPI (1011 × 638 px)
       </p>
 
       {showPrintPanel && (
-        <div className="rounded-xl border border-slate-200 bg-[#EAF6FD]/40 p-4">
+        <div className="rounded-xl border border-slate-200 bg-[#EAF6FD]/40 p-4 dark:border-slate-800 dark:bg-slate-950/60">
           <div className="mb-3 flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-[#5DB9EA]" />
-            <h4 className="text-sm font-bold text-[#35373B]">Pengaturan Cetak Kartu & Layout A4</h4>
+            <h4 className="text-sm font-bold text-[#35373B] dark:text-white">
+              Pengaturan Cetak Kartu &amp; Layout A4
+            </h4>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
                 Margin Kertas A4 (mm)
               </label>
               <input
@@ -416,12 +418,12 @@ export function MemberCardToolbox({
                 max={25}
                 value={marginMm}
                 onChange={(e) => setMarginMm(Number(e.target.value) || 10)}
-                className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
                 Jarak Potong Antar Kartu (mm)
               </label>
               <input
@@ -430,13 +432,13 @@ export function MemberCardToolbox({
                 max={20}
                 value={gapMm}
                 onChange={(e) => setGapMm(Number(e.target.value) || 6)}
-                className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
               />
             </div>
 
             {(!batchItems || batchItems.length <= 1) && (
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
                   Jumlah Kartu di Lembar A4
                 </label>
                 <input
@@ -445,21 +447,25 @@ export function MemberCardToolbox({
                   max={grid.cardsPerPage * 2}
                   value={copiesCount}
                   onChange={(e) => setCopiesCount(Math.max(1, Number(e.target.value) || 1))}
-                  className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                  className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                 />
               </div>
             )}
           </div>
 
-          <p className="mt-2.5 text-xs text-slate-600">
-            Kapasitas lembar A4 saat ini: <strong className="font-mono-tabular">{grid.columns} × {grid.rows} = {grid.cardsPerPage} kartu/halaman</strong> dengan garis potong presisi CR80.
+          <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300">
+            Kapasitas lembar A4 saat ini:{' '}
+            <strong className="font-mono-tabular">
+              {grid.columns} × {grid.rows} = {grid.cardsPerPage} kartu/halaman
+            </strong>{' '}
+            dengan garis potong presisi CR80.
           </p>
 
           <div className="mt-4 flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#35373B] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#35373B] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600"
             >
               <Printer className="h-4 w-4" />
               Cetak Langsung (1 Kartu)
@@ -479,7 +485,7 @@ export function MemberCardToolbox({
                   })
                 )
               }
-              className="inline-flex items-center gap-2 rounded-lg border border-[#5DB9EA] bg-white px-4 py-2 text-xs font-semibold text-[#35373B] hover:bg-[#EAF6FD]"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#5DB9EA] bg-white px-4 py-2 text-xs font-semibold text-[#35373B] hover:bg-[#EAF6FD] dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-sky-950"
             >
               {busyFormat === 'PDF A4 Multi-Kartu' ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

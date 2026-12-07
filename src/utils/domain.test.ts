@@ -9,6 +9,7 @@ import {
   generateNextMemberId,
   generateSecureInitialPassword,
   getMemberCardReadiness,
+  isValidGasWebAppUrl,
   isValidHttpUrl,
   normalizeMemberId,
   normalizeUsername,
@@ -22,6 +23,16 @@ test('isValidHttpUrl allows http and https while blocking dangerous schemes', ()
   assert.equal(isValidHttpUrl('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isValidHttpUrl('not-a-url'), false);
   assert.equal(isValidHttpUrl(''), false);
+});
+
+test('isValidGasWebAppUrl accepts valid Google Apps Script HTTPS URLs and rejects others', () => {
+  assert.equal(
+    isValidGasWebAppUrl('https://script.google.com/macros/s/AKfycbx12345/exec'),
+    true
+  );
+  assert.equal(isValidGasWebAppUrl('http://script.google.com/macros/s/abc/exec'), false);
+  assert.equal(isValidGasWebAppUrl('https://evil.example.com/macros/s/abc/exec'), false);
+  assert.equal(isValidGasWebAppUrl(''), false);
 });
 
 test('normalizeMemberId and normalizeUsername sanitize inputs cleanly', () => {

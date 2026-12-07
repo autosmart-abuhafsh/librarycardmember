@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -11,6 +12,11 @@
     font-family: var(--font-sans);
     color: #35373B;
     background-color: #FFFFFF;
+  }
+
+  .dark body {
+    color: #F1F5F9;
+    background-color: #020617;
   }
 
   h1, h2, h3, h4, .font-display {

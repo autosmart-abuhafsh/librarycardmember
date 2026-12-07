@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import type { AppSettings, UserProfile } from '../types';
 import { OFFICIAL_LOGO_PATH } from '../utils/domain';
+import { ThemeToggleButton } from '../contexts/ThemeContext';
+import { PWAInstallButton } from './PWAInstallButton';
 import { AdminActivities } from './admin/AdminActivities';
 import { AdminLibrary } from './admin/AdminLibrary';
 import { AdminMemberCards } from './admin/AdminMemberCards';
@@ -34,11 +36,13 @@ export function AdminLayout({
   user,
   settings,
   onSettingsUpdated,
+  onBackendReconfigured,
   onLogout,
 }: {
   user: UserProfile;
   settings: AppSettings;
   onSettingsUpdated: (next: AppSettings) => void;
+  onBackendReconfigured?: () => void;
   onLogout: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -52,7 +56,7 @@ export function AdminLayout({
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-[#35373B] text-white">
+    <div className="flex h-full flex-col bg-[#35373B] text-white dark:border-r dark:border-slate-800 dark:bg-slate-900">
       {/* Brand Lockup */}
       <div className="flex items-center gap-3 border-b border-white/10 px-5 py-4">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1">
@@ -86,7 +90,7 @@ export function AdminLayout({
               onClick={() => handleSelectTab(item.id)}
               className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-left text-xs font-semibold transition-colors ${
                 active
-                  ? 'bg-[#5DB9EA] text-white'
+                  ? 'bg-[#5DB9EA] text-white dark:text-slate-950'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
@@ -97,6 +101,11 @@ export function AdminLayout({
         })}
       </nav>
 
+      {/* Mobile PWA install access */}
+      <div className="px-4 pb-3 lg:hidden">
+        <PWAInstallButton className="w-full justify-center border-white/20 bg-white/10 text-white hover:bg-white/20" />
+      </div>
+
       {/* Bottom Profile + Logout */}
       <div className="border-t border-white/10 p-4">
         <div className="mb-3 min-w-0">
@@ -106,7 +115,7 @@ export function AdminLayout({
         <button
           type="button"
           onClick={onLogout}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#ED1F25] hover:border-[#ED1F25]"
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-white transition-colors hover:border-[#ED1F25] hover:bg-[#ED1F25]"
         >
           <LogOut className="h-3.5 w-3.5" />
           Keluar
@@ -116,7 +125,7 @@ export function AdminLayout({
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC]">
+    <div className="flex min-h-screen bg-[#F8FAFC] dark:bg-slate-950">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
 
@@ -124,10 +133,10 @@ export function AdminLayout({
       {mobileMenuOpen && (
         <div className="no-print fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-black/40"
+            className="fixed inset-0 bg-black/50 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw]">
+          <aside className="relative z-10 h-full w-64 max-w-[80vw]">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -143,35 +152,40 @@ export function AdminLayout({
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-6">
+        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Buka menu navigasi"
-              className="rounded-lg border border-slate-200 p-2 text-[#35373B] lg:hidden"
+              className="rounded-lg border border-slate-200 p-2 text-[#35373B] dark:border-slate-700 dark:text-slate-100 lg:hidden"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <p className="text-[11px] font-medium text-slate-500">
+              <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {settings.appName} / Admin
               </p>
-              <h1 className="truncate font-display text-lg font-bold text-[#35373B]">
+              <h1 className="truncate font-display text-base font-bold text-[#35373B] dark:text-white sm:text-lg">
                 {currentNav.label}
               </h1>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
-            <div className="hidden text-right sm:block">
-              <p className="text-xs font-bold text-[#35373B]">{user.fullName}</p>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+            <div className="hidden sm:block">
+              <PWAInstallButton compact />
+            </div>
+            <ThemeToggleButton />
+            <div className="hidden text-right md:block">
+              <p className="text-xs font-bold text-[#35373B] dark:text-white">{user.fullName}</p>
               <p className="text-[11px] text-[#5DB9EA]">Administrator</p>
             </div>
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#35373B] hover:border-[#ED1F25] hover:text-[#ED1F25]"
+              aria-label="Keluar"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-[#35373B] transition-colors hover:border-[#ED1F25] hover:text-[#ED1F25] dark:border-slate-700 dark:text-slate-200 dark:hover:border-[#ED1F25] dark:hover:text-red-400"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Logout</span>
@@ -190,7 +204,11 @@ export function AdminLayout({
           {activeTab === 'cards' && <AdminMemberCards settings={settings} />}
           {activeTab === 'activities' && <AdminActivities />}
           {activeTab === 'settings' && (
-            <AdminSettings settings={settings} onSettingsUpdated={onSettingsUpdated} />
+            <AdminSettings
+              settings={settings}
+              onSettingsUpdated={onSettingsUpdated}
+              onBackendReconfigured={onBackendReconfigured}
+            />
           )}
         </main>
       </div>

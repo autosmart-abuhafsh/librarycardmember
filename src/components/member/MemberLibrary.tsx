@@ -37,13 +37,13 @@ export function MemberLibrary({
   return (
     <div className="space-y-6">
       {/* Header & Search + Sort */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
-            <h2 className="font-display text-xl font-bold text-[#35373B]">
-              Perpustakaan URL & Platform Resmi
+            <h2 className="font-display text-xl font-bold text-[#35373B] dark:text-white">
+              Perpustakaan URL &amp; Platform Resmi
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               Klik Preview untuk membaca informasi kegunaan sebelum membuka platform tujuan.
             </p>
           </div>
@@ -56,7 +56,7 @@ export function MemberLibrary({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Cari platform atau kegunaan..."
-                className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20"
+                className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
 
@@ -66,7 +66,7 @@ export function MemberLibrary({
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as LibrarySortOption)}
                 aria-label="Urutkan Library"
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#35373B] focus:border-[#5DB9EA] focus:outline-none"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#35373B] focus:border-[#5DB9EA] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               >
                 <option value="order">Urutan Unggulan</option>
                 <option value="newest">Terbaru</option>
@@ -77,14 +77,14 @@ export function MemberLibrary({
         </div>
 
         {/* Interactive Category Filter Tabs */}
-        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-slate-100 pt-4">
+        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-slate-100 pt-4 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setSelectedCategory('all')}
             className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
               selectedCategory === 'all'
-                ? 'bg-[#35373B] text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-[#EAF6FD] hover:text-[#35373B]'
+                ? 'bg-[#35373B] text-white dark:bg-[#5DB9EA] dark:text-slate-950'
+                : 'bg-slate-100 text-slate-600 hover:bg-[#EAF6FD] hover:text-[#35373B] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white'
             }`}
           >
             Semua ({library.length})
@@ -99,8 +99,8 @@ export function MemberLibrary({
                 onClick={() => setSelectedCategory(cat.id)}
                 className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   selectedCategory === cat.id
-                    ? 'bg-[#5DB9EA] text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-[#EAF6FD] hover:text-[#35373B]'
+                    ? 'bg-[#5DB9EA] text-white dark:text-slate-950'
+                    : 'bg-slate-100 text-slate-600 hover:bg-[#EAF6FD] hover:text-[#35373B] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white'
                 }`}
               >
                 {cat.categoryName} ({count})
@@ -112,15 +112,15 @@ export function MemberLibrary({
 
       {/* Horizontal Rectangular Cards Grid */}
       {library.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
-          <BookOpen className="mx-auto h-10 w-10 text-slate-300" />
-          <p className="mt-3 text-sm font-semibold text-[#35373B]">
+        <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center dark:border-slate-800 dark:bg-slate-900">
+          <BookOpen className="mx-auto h-10 w-10 text-slate-300 dark:text-slate-600" />
+          <p className="mt-3 text-sm font-semibold text-[#35373B] dark:text-white">
             Belum ada Library yang tersedia. Silakan hubungi Admin Autosmart.
           </p>
         </div>
       ) : visibleItems.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-          <p className="text-sm font-semibold text-[#35373B]">
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm font-semibold text-[#35373B] dark:text-white">
             Tidak ada platform yang cocok dengan pencarian Anda.
           </p>
           <button
@@ -129,7 +129,7 @@ export function MemberLibrary({
               setSearch('');
               setSelectedCategory('all');
             }}
-            className="mt-3 rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-[#5DB9EA] hover:bg-[#EAF6FD]"
+            className="mt-3 rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-[#5DB9EA] hover:bg-[#EAF6FD] dark:border-slate-700 dark:hover:bg-slate-800"
           >
             Tampilkan Semua Library
           </button>

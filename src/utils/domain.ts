@@ -28,6 +28,21 @@ export function isValidHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export function isValidGasWebAppUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname === 'script.google.com' ||
+      parsed.hostname === 'script.googleusercontent.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeUsername(input: string): string {
   return input
     .trim()
