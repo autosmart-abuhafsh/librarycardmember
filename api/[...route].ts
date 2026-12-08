@@ -159,6 +159,15 @@ function resolveGasActionFromRoute(
   if (cleanMethod === 'PUT' && cleanPath === '/api/admin/settings') {
     return { action: 'admin_update_settings', payload: body };
   }
+  if (cleanMethod === 'POST' && cleanPath === '/api/admin/portal-unlock') {
+    return { action: 'portal_unlock', payload: body };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/portal-security') {
+    return { action: 'admin_get_portal_security', payload: {} };
+  }
+  if (cleanMethod === 'PUT' && cleanPath === '/api/admin/portal-security') {
+    return { action: 'admin_update_portal_security', payload: body };
+  }
 
   return null;
 }
@@ -278,56 +287,83 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function getPortalGateSecret(passcode: string): string {
+function getPortalGateSecret(passcode: string, pin = ''): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
     return process.env.SESSION_SECRET;
   }
-  return crypto.createHash('sha256').update(`portal-gate:${passcode}`).digest('hex');
+  return crypto.createHash('sha256').update(`portal-gate:${passcode}:${pin}`).digest('hex');
 }
 
-function signPortalGateToken(passcode: string): string {
-  const payload = {
+function signPortalGateToken(passcode: string, pin = '', gasToken?: string): string {
+  const payload: { purpose: string; exp: number; gasToken?: string } = {
     purpose: 'portal-gate',
     exp: Math.floor(Date.now() / 1000) + 60 * 60,
   };
+  if (gasToken) {
+    payload.gasToken = gasToken;
+  }
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getPortalGateSecret(passcode))
+    .createHmac('sha256', getPortalGateSecret(passcode, pin))
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
 }
 
-function verifyPortalGateToken(token: string, passcode: string): boolean {
+function decodePortalGateToken(
+  token: string,
+  passcode: string,
+  pin = ''
+): { exp: number; gasToken?: string } | null {
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-  if (!encoded || !sig) return false;
+  if (!encoded || !sig) return null;
   const expectedSig = crypto
-    .createHmac('sha256', getPortalGateSecret(passcode))
+    .createHmac('sha256', getPortalGateSecret(passcode, pin))
     .update(encoded)
     .digest('base64url');
-  if (!timingSafeEqualStr(sig, expectedSig)) return false;
+  if (!timingSafeEqualStr(sig, expectedSig)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
       purpose?: string;
       exp?: number;
+      gasToken?: string;
     };
-    return (
-      parsed.purpose === 'portal-gate' &&
-      typeof parsed.exp === 'number' &&
-      parsed.exp >= Math.floor(Date.now() / 1000)
-    );
+    if (
+      parsed.purpose !== 'portal-gate' ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return {
+      exp: parsed.exp,
+      gasToken: typeof parsed.gasToken === 'string' ? parsed.gasToken : undefined,
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
-function hasValidPortalGateHeader(req: VercelLikeRequest, envPasscode: string): boolean {
-  if (!envPasscode) return true;
+function getPortalGatePayload(
+  req: VercelLikeRequest,
+  envPasscode: string,
+  envPin: string
+): { exp: number; gasToken?: string } | null {
   const raw = req.headers['x-portal-token'];
   const portalToken = typeof raw === 'string' ? raw.trim() : '';
-  return Boolean(portalToken && verifyPortalGateToken(portalToken, envPasscode));
+  if (!portalToken) return null;
+  return decodePortalGateToken(portalToken, envPasscode, envPin);
+}
+
+function hasValidPortalGateHeader(
+  req: VercelLikeRequest,
+  envPasscode: string,
+  envPin: string
+): boolean {
+  if (!envPasscode && !envPin) return true;
+  return getPortalGatePayload(req, envPasscode, envPin) !== null;
 }
 
 function getEnvAdminCredentials(): { username: string; password: string; secret: string } | null {
@@ -483,7 +519,10 @@ export default async function handler(
   ).trim();
   const hasValidGasUrl = isValidGasWebAppUrl(configuredGasUrl);
   const envPortalPasscode = (process.env.ADMIN_PORTAL_PASSCODE || '').trim();
+  const envPortalPin = (process.env.ADMIN_PORTAL_PIN || '').trim();
   const portalPasscodeRequired = Boolean(envPortalPasscode);
+  const portalPinRequired = Boolean(envPortalPin);
+  const portalGateRequired = portalPasscodeRequired || portalPinRequired;
 
   if (method === 'GET' && pathname === '/api/health') {
     sendJson(res, 200, {
@@ -491,6 +530,8 @@ export default async function handler(
       runtime: 'vercel',
       gasConfigured: hasValidGasUrl,
       adminPortalPasscodeRequired: portalPasscodeRequired,
+      adminPortalPinRequired: portalPinRequired,
+      canClaimPortalPasscode: false,
     });
     return;
   }
@@ -508,24 +549,43 @@ export default async function handler(
   }
 
   if (method === 'POST' && pathname === '/api/admin/portal-unlock') {
-    if (!envPortalPasscode) {
-      sendJson(res, 400, { error: 'Password akses Portal Admin belum diatur di server.' });
-      return;
-    }
     const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-    if (!timingSafeEqualStr(passcode, envPortalPasscode)) {
-      sendJson(res, 401, { error: 'Password akses Portal Admin salah.' });
+    const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+
+    if (portalPasscodeRequired && !timingSafeEqualStr(passcode, envPortalPasscode)) {
+      sendJson(res, 401, { error: 'Password MFA atau Kode PIN keamanan Portal Admin salah.' });
       return;
     }
+    if (portalPinRequired && !timingSafeEqualStr(pin, envPortalPin)) {
+      sendJson(res, 401, { error: 'Password MFA atau Kode PIN keamanan Portal Admin salah.' });
+      return;
+    }
+
+    let gasToken: string | undefined;
+    if (hasValidGasUrl) {
+      const upstreamUnlock = await forwardRequestToGas({
+        gasUrl: configuredGasUrl,
+        action: 'portal_unlock',
+        payload: { passcode, pin },
+      });
+      if (upstreamUnlock.status !== 200) {
+        sendJson(res, upstreamUnlock.status, upstreamUnlock.body);
+        return;
+      }
+      if (typeof upstreamUnlock.body.portalToken === 'string') {
+        gasToken = upstreamUnlock.body.portalToken;
+      }
+    }
+
     sendJson(res, 200, {
       unlocked: true,
-      portalToken: signPortalGateToken(envPortalPasscode),
+      portalToken: signPortalGateToken(envPortalPasscode, envPortalPin, gasToken),
     });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/portal-gas-test') {
-    if (portalPasscodeRequired && !hasValidPortalGateHeader(req, envPortalPasscode)) {
+    if (portalGateRequired && !hasValidPortalGateHeader(req, envPortalPasscode, envPortalPin)) {
       sendJson(res, 401, { error: 'Buka kunci Portal Admin terlebih dahulu.' });
       return;
     }
@@ -546,7 +606,7 @@ export default async function handler(
   }
 
   if (method === 'POST' && pathname === '/api/admin/portal-gas-url') {
-    if (portalPasscodeRequired && !hasValidPortalGateHeader(req, envPortalPasscode)) {
+    if (portalGateRequired && !hasValidPortalGateHeader(req, envPortalPasscode, envPortalPin)) {
       sendJson(res, 401, { error: 'Buka kunci Portal Admin terlebih dahulu.' });
       return;
     }
@@ -559,15 +619,13 @@ export default async function handler(
     return;
   }
 
-  if (
-    method === 'POST' &&
-    pathname === '/api/auth/login' &&
-    body.portal === 'admin' &&
-    portalPasscodeRequired &&
-    !hasValidPortalGateHeader(req, envPortalPasscode)
-  ) {
-    sendJson(res, 403, { error: 'Verifikasi password akses Portal Admin terlebih dahulu.' });
-    return;
+  let portalGatePayload: { exp: number; gasToken?: string } | null = null;
+  if (method === 'POST' && pathname === '/api/auth/login' && body.portal === 'admin') {
+    portalGatePayload = getPortalGatePayload(req, envPortalPasscode, envPortalPin);
+    if (portalGateRequired && !portalGatePayload) {
+      sendJson(res, 403, { error: 'Verifikasi Password MFA dan Kode PIN Portal Admin terlebih dahulu.' });
+      return;
+    }
   }
 
   const token = getBearerToken(req);
@@ -579,6 +637,7 @@ export default async function handler(
         needsAdminSetup: false,
         passcodeRequired: false,
         adminPortalPasscodeRequired: portalPasscodeRequired,
+        adminPortalPinRequired: portalPinRequired,
         canClaimPortalPasscode: false,
         backendMode: 'unconfigured',
       });
@@ -589,44 +648,61 @@ export default async function handler(
     if (envAdmin && method === 'POST' && pathname === '/api/auth/login') {
       const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
-      if (
-        (identifier === envAdmin.username || identifier === 'admin-0001') &&
-        timingSafeEqualStr(password, envAdmin.password)
-      ) {
-        const now = new Date().toISOString();
-        const adminUser = {
-          uid: 'env-admin-0001',
-          memberId: 'ADMIN-0001',
-          username: envAdmin.username,
-          fullName: envAdmin.username.charAt(0).toUpperCase() + envAdmin.username.slice(1),
-          email: '',
-          phone: '',
-          photoURL: '',
-          role: 'admin',
-          memberCategory: 'Administrator',
-          joinDate: now.slice(0, 10),
-          expiryDate: '',
-          status: 'Active',
-          createdAt: now,
-          updatedAt: now,
-        };
-        sendJson(res, 200, {
-          token: signEnvAdminToken(adminUser.uid, envAdmin.secret),
-          user: adminUser,
-        });
+      const portal = body.portal === 'admin' ? 'admin' : 'member';
+      if (identifier === envAdmin.username || identifier === 'admin-0001') {
+        if (portal !== 'admin') {
+          sendJson(res, 403, { error: 'Akun Admin hanya dapat masuk melalui Portal Admin.' });
+          return;
+        }
+        if (timingSafeEqualStr(password, envAdmin.password)) {
+          const now = new Date().toISOString();
+          const adminUser = {
+            uid: 'env-admin-0001',
+            memberId: 'ADMIN-0001',
+            username: envAdmin.username,
+            fullName: envAdmin.username.charAt(0).toUpperCase() + envAdmin.username.slice(1),
+            email: '',
+            phone: '',
+            photoURL: '',
+            role: 'admin',
+            memberCategory: 'Administrator',
+            joinDate: now.slice(0, 10),
+            expiryDate: '',
+            status: 'Active',
+            createdAt: now,
+            updatedAt: now,
+          };
+          sendJson(res, 200, {
+            token: signEnvAdminToken(adminUser.uid, envAdmin.secret),
+            user: adminUser,
+          });
+          return;
+        }
+        sendJson(res, 401, { error: 'ID Member / Username atau Password salah.' });
         return;
       }
-      sendJson(res, 401, { error: 'ID Member / Username atau Password salah.' });
-      return;
     }
 
-    if (envAdmin && token && verifyEnvAdminToken(token, envAdmin.secret) && pathname === '/api/admin/gas-config') {
-      if (method === 'GET') {
+    if (envAdmin && token && verifyEnvAdminToken(token, envAdmin.secret)) {
+      if (pathname === '/api/admin/gas-config' && method === 'GET') {
         sendJson(res, 200, {
           configured: false,
           mode: 'none',
           source: 'none',
           maskedUrl: '',
+        });
+        return;
+      }
+      if (pathname === '/api/admin/portal-security' && method === 'GET') {
+        sendJson(res, 200, {
+          security: {
+            enabled: portalGateRequired,
+            hasPasscode: portalPasscodeRequired,
+            hasPin: portalPinRequired,
+            managedByEnv: true,
+            passcodeLockedByEnv: portalPasscodeRequired,
+            pinLockedByEnv: portalPinRequired,
+          },
         });
         return;
       }
@@ -685,10 +761,72 @@ export default async function handler(
     return;
   }
 
+  if (pathname === '/api/admin/portal-security') {
+    const auth = await verifyAdminViaGas(configuredGasUrl, token);
+    if (!auth.ok) {
+      sendJson(res, auth.status, { error: auth.error });
+      return;
+    }
+    if (method === 'GET') {
+      const upstream = await forwardRequestToGas({
+        gasUrl: configuredGasUrl,
+        action: 'admin_get_portal_security',
+        token,
+      });
+      if (upstream.status !== 200) {
+        sendJson(res, upstream.status, upstream.body);
+        return;
+      }
+      const gasSec = (upstream.body.security ?? {}) as Record<string, unknown>;
+      sendJson(res, 200, {
+        security: {
+          enabled: typeof gasSec.enabled === 'boolean' ? gasSec.enabled : portalGateRequired,
+          hasPasscode: Boolean(gasSec.hasPasscode) || portalPasscodeRequired,
+          hasPin: Boolean(gasSec.hasPin) || portalPinRequired,
+          managedByEnv: portalPasscodeRequired && portalPinRequired,
+          passcodeLockedByEnv: portalPasscodeRequired,
+          pinLockedByEnv: portalPinRequired,
+        },
+      });
+      return;
+    }
+    if (method === 'PUT') {
+      const upstream = await forwardRequestToGas({
+        gasUrl: configuredGasUrl,
+        action: 'admin_update_portal_security',
+        token,
+        payload: body,
+      });
+      if (upstream.status !== 200) {
+        sendJson(res, upstream.status, upstream.body);
+        return;
+      }
+      const gasSec = (upstream.body.security ?? {}) as Record<string, unknown>;
+      sendJson(res, 200, {
+        security: {
+          enabled: typeof gasSec.enabled === 'boolean' ? gasSec.enabled : portalGateRequired,
+          hasPasscode: Boolean(gasSec.hasPasscode) || portalPasscodeRequired,
+          hasPin: Boolean(gasSec.hasPin) || portalPinRequired,
+          managedByEnv: portalPasscodeRequired && portalPinRequired,
+          passcodeLockedByEnv: portalPasscodeRequired,
+          pinLockedByEnv: portalPinRequired,
+        },
+      });
+      return;
+    }
+  }
+
   const resolved = resolveGasActionFromRoute(method, pathname, body);
   if (!resolved) {
     sendJson(res, 404, { error: 'Endpoint API tidak ditemukan.' });
     return;
+  }
+
+  if (resolved.action === 'login' && portalGatePayload?.gasToken) {
+    resolved.payload = {
+      ...resolved.payload,
+      portalToken: portalGatePayload.gasToken,
+    };
   }
 
   const upstream = await forwardRequestToGas({
@@ -700,7 +838,10 @@ export default async function handler(
   if (resolved.action === 'public_branding' && upstream.status === 200) {
     sendJson(res, 200, {
       ...upstream.body,
-      adminPortalPasscodeRequired: portalPasscodeRequired,
+      adminPortalPasscodeRequired:
+        portalPasscodeRequired || Boolean(upstream.body.adminPortalPasscodeRequired),
+      adminPortalPinRequired:
+        portalPinRequired || Boolean(upstream.body.adminPortalPinRequired),
       canClaimPortalPasscode: false,
     });
     return;

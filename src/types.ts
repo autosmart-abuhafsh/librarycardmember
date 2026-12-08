@@ -104,3 +104,12 @@ export interface AdminStats {
   loginActivity: { day: string; count: number }[];
   libraryGrowth: { month: string; count: number }[];
 }
+
+export interface PortalSecurityConfig {
+  enabled: boolean;
+  hasPasscode: boolean;
+  hasPin: boolean;
+  managedByEnv?: boolean;
+  passcodeLockedByEnv?: boolean;
+  pinLockedByEnv?: boolean;
+}

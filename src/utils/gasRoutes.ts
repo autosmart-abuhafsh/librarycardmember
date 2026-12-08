@@ -146,6 +146,15 @@ export function resolveGasActionFromRoute(
   if (cleanMethod === 'PUT' && cleanPath === '/api/admin/settings') {
     return { action: 'admin_update_settings', payload: body };
   }
+  if (cleanMethod === 'POST' && cleanPath === '/api/admin/portal-unlock') {
+    return { action: 'portal_unlock', payload: body };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/portal-security') {
+    return { action: 'admin_get_portal_security', payload: {} };
+  }
+  if (cleanMethod === 'PUT' && cleanPath === '/api/admin/portal-security') {
+    return { action: 'admin_update_portal_security', payload: body };
+  }
 
   return null;
 }

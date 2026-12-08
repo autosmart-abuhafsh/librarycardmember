@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  decodePortalGateToken,
   hashPassword,
   signPortalGateToken,
   signSessionToken,
@@ -30,10 +31,11 @@ test('HMAC session token signs and verifies payload and rejects tampered tokens'
   assert.equal(verifySessionToken(token, 'other-secret'), null);
 });
 
-test('HMAC portal-gate token verifies portal access and cannot be used as session token', () => {
+test('HMAC portal-gate token verifies portal access and preserves optional gasToken', () => {
   const secret = 'test-secret-key-at-least-32-chars-long';
-  const gateToken = signPortalGateToken(secret, 3600);
+  const gateToken = signPortalGateToken(secret, 3600, 'gas-gate-xyz');
   assert.equal(verifyPortalGateToken(gateToken, secret), true);
+  assert.equal(decodePortalGateToken(gateToken, secret)?.gasToken, 'gas-gate-xyz');
   assert.equal(verifyPortalGateToken(gateToken, 'other-secret'), false);
   assert.equal(verifyPortalGateToken(`${gateToken.slice(0, -4)}abcd`, secret), false);
   assert.equal(verifySessionToken(gateToken, secret), null);

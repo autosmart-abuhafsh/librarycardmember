@@ -43,7 +43,7 @@ function AppShell() {
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
   const [adminPortalPasscodeRequired, setAdminPortalPasscodeRequired] = useState(false);
-  const [canClaimPortalPasscode, setCanClaimPortalPasscode] = useState(false);
+  const [adminPortalPinRequired, setAdminPortalPinRequired] = useState(false);
   const [portalUnlocked, setPortalUnlocked] = useState(false);
   const [serverBackendMode, setServerBackendMode] = useState<
     'local' | 'gas-proxy' | 'unconfigured' | null
@@ -64,7 +64,7 @@ function AppShell() {
       setNeedsAdminSetup(res.needsAdminSetup);
       setPasscodeRequired(res.passcodeRequired);
       setAdminPortalPasscodeRequired(Boolean(res.adminPortalPasscodeRequired));
-      setCanClaimPortalPasscode(Boolean(res.canClaimPortalPasscode));
+      setAdminPortalPinRequired(Boolean(res.adminPortalPinRequired));
       setServerBackendMode(res.backendMode ?? null);
     } catch {
       // Keep safe defaults if server is unavailable
@@ -171,7 +171,7 @@ function AppShell() {
               needsAdminSetup={needsAdminSetup}
               passcodeRequired={passcodeRequired}
               adminPortalPasscodeRequired={adminPortalPasscodeRequired}
-              canClaimPortalPasscode={canClaimPortalPasscode}
+              adminPortalPinRequired={adminPortalPinRequired}
               portalUnlocked={portalUnlocked}
               serverBackendMode={serverBackendMode}
               onPortalUnlocked={() => {

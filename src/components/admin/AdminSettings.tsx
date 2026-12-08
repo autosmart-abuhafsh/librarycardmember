@@ -6,11 +6,15 @@ import {
   Database,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   PlugZap,
   Save,
   Settings,
+  ShieldCheck,
   Unplug,
 } from 'lucide-react';
 import type { AppSettings, CardTemplateId } from '../../types';
@@ -62,6 +66,19 @@ export function AdminSettings({
   const [newPassword, setNewPassword] = useState('');
   const [pwdSaving, setPwdSaving] = useState(false);
 
+  // Portal Admin MFA & PIN Dual Lock settings (strictly inside Admin Dashboard Settings)
+  const [mfaLoading, setMfaLoading] = useState(true);
+  const [mfaSaving, setMfaSaving] = useState(false);
+  const [mfaEnabled, setMfaEnabled] = useState(true);
+  const [hasMfaPasscode, setHasMfaPasscode] = useState(false);
+  const [hasMfaPin, setHasMfaPin] = useState(false);
+  const [passcodeLockedByEnv, setPasscodeLockedByEnv] = useState(false);
+  const [pinLockedByEnv, setPinLockedByEnv] = useState(false);
+  const [mfaPasscodeInput, setMfaPasscodeInput] = useState('');
+  const [showMfaPasscode, setShowMfaPasscode] = useState(false);
+  const [mfaPinInput, setMfaPinInput] = useState('');
+  const [showMfaPin, setShowMfaPin] = useState(false);
+
   // Google Apps Script + Sheets Integration state
   const [gasUrlInput, setGasUrlInput] = useState(getGasWebAppUrl());
   const [serverGasConfig, setServerGasConfig] = useState<ServerGasConfigResponse | null>(null);
@@ -83,6 +100,23 @@ export function AdminSettings({
       })
       .catch(() => {
         // Ignore if direct browser GAS override bypasses local proxy
+      });
+    api
+      .getAdminPortalSecurity()
+      .then(({ security }) => {
+        if (!cancelled) {
+          setMfaEnabled(security.enabled);
+          setHasMfaPasscode(security.hasPasscode);
+          setHasMfaPin(security.hasPin);
+          setPasscodeLockedByEnv(Boolean(security.passcodeLockedByEnv));
+          setPinLockedByEnv(Boolean(security.pinLockedByEnv));
+        }
+      })
+      .catch(() => {
+        // Fallback when endpoint unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setMfaLoading(false);
       });
     return () => {
       cancelled = true;
@@ -128,6 +162,47 @@ export function AdminSettings({
       showToast('Gagal Mengubah Password', err instanceof Error ? err.message : 'Error', 'error');
     } finally {
       setPwdSaving(false);
+    }
+  };
+
+  const handleSavePortalSecurity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedPass = mfaPasscodeInput.trim();
+    const trimmedPin = mfaPinInput.trim();
+    if (trimmedPass && trimmedPass.length < 4) {
+      showToast('Validasi MFA', 'Password MFA Portal Admin minimal 4 karakter.', 'error');
+      return;
+    }
+    if (trimmedPin && !/^\d{6}$/.test(trimmedPin)) {
+      showToast('Validasi PIN', 'Kode PIN keamanan harus tepat 6 digit angka.', 'error');
+      return;
+    }
+    setMfaSaving(true);
+    try {
+      const { security } = await api.updateAdminPortalSecurity({
+        enabled: mfaEnabled,
+        ...(trimmedPass ? { passcode: trimmedPass } : {}),
+        ...(trimmedPin ? { pin: trimmedPin } : {}),
+      });
+      setMfaEnabled(security.enabled);
+      setHasMfaPasscode(security.hasPasscode);
+      setHasMfaPin(security.hasPin);
+      setMfaPasscodeInput('');
+      setMfaPinInput('');
+      showToast(
+        'Keamanan MFA & PIN Disimpan',
+        security.enabled
+          ? 'Kunci keamanan ganda Portal Admin aktif dan tersinkron.'
+          : 'Kunci keamanan ganda Portal Admin dinonaktifkan.'
+      );
+    } catch (err) {
+      showToast(
+        'Gagal Menyimpan MFA & PIN',
+        err instanceof Error ? err.message : 'Terjadi kesalahan',
+        'error'
+      );
+    } finally {
+      setMfaSaving(false);
     }
   };
 
@@ -491,56 +566,214 @@ export function AdminSettings({
             </div>
           </form>
 
-          {/* Admin Security / Password Card */}
-          <form
-            onSubmit={handleChangePassword}
-            className="h-fit space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-4"
-          >
-            <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-[#5DB9EA]" />
-              <h3 className="font-display text-base font-bold text-[#35373B] dark:text-white">
-                Keamanan Akun Admin
-              </h3>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Perbarui password administrator secara berkala untuk menjaga keamanan portal.
-            </p>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#35373B] dark:text-slate-200">
-                Password Saat Ini
-              </label>
-              <input
-                type="password"
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#35373B] dark:text-slate-200">
-                Password Baru
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimal 6 karakter"
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={pwdSaving}
-              className="w-full rounded-lg bg-[#35373B] px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#5DB9EA] dark:text-slate-950 dark:hover:bg-[#4AAEE3]"
+          {/* Admin Security Column: Account Password + Portal MFA & PIN Lock */}
+          <div className="space-y-6 lg:col-span-4">
+            <form
+              onSubmit={handleSavePortalSecurity}
+              className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
             >
-              {pwdSaving ? 'Memproses...' : 'Ubah Password Admin'}
-            </button>
-          </form>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-[#ED1F25]" />
+                  <h3 className="font-display text-base font-bold text-[#35373B] dark:text-white">
+                    Kunci Portal Admin (MFA &amp; PIN)
+                  </h3>
+                </div>
+                <span
+                  className={`shrink-0 rounded-md px-2 py-0.5 font-mono-tabular text-[10px] font-bold ${
+                    mfaEnabled && (hasMfaPasscode || hasMfaPin)
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {mfaLoading
+                    ? '...'
+                    : mfaEnabled && hasMfaPasscode && hasMfaPin
+                    ? 'MFA + PIN Aktif'
+                    : mfaEnabled && (hasMfaPasscode || hasMfaPin)
+                    ? 'Aktif'
+                    : 'Nonaktif'}
+                </span>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Kunci ganda khusus pengamanan Portal Admin (<code className="font-mono-tabular">/admin</code>). Pengaturan ini hanya dapat diakses oleh Administrator di halaman ini.
+              </p>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                <span className="text-xs font-semibold text-[#35373B] dark:text-slate-200">
+                  Aktifkan Kunci MFA &amp; PIN Portal
+                </span>
+                <input
+                  type="checkbox"
+                  checked={mfaEnabled}
+                  onChange={(e) => setMfaEnabled(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#ED1F25]"
+                />
+              </label>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="admin-settings-mfa-pass"
+                    className="text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                  >
+                    Password MFA Portal
+                  </label>
+                  <span className="text-[11px] font-medium text-[#5DB9EA]">
+                    {passcodeLockedByEnv
+                      ? 'Terkunci Env'
+                      : hasMfaPasscode
+                      ? 'Sudah diatur'
+                      : 'Belum diatur'}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="admin-settings-mfa-pass"
+                    type={showMfaPasscode ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    disabled={passcodeLockedByEnv}
+                    value={mfaPasscodeInput}
+                    onChange={(e) => setMfaPasscodeInput(e.target.value)}
+                    placeholder={
+                      passcodeLockedByEnv
+                        ? 'Dikelola via Environment Server'
+                        : hasMfaPasscode
+                        ? 'Kosongkan jika tetap menggunakan saat ini'
+                        : 'Masukkan password MFA baru (min. 4 karakter)'
+                    }
+                    className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm text-[#35373B] disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:disabled:bg-slate-900"
+                  />
+                  {!passcodeLockedByEnv && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMfaPasscode((prev) => !prev)}
+                      aria-label={showMfaPasscode ? 'Sembunyikan password MFA' : 'Tampilkan password MFA'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    >
+                      {showMfaPasscode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="admin-settings-mfa-pin"
+                    className="text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                  >
+                    Kode PIN Keamanan (6 Digit)
+                  </label>
+                  <span className="text-[11px] font-medium text-[#5DB9EA]">
+                    {pinLockedByEnv
+                      ? 'Terkunci Env'
+                      : hasMfaPin
+                      ? 'Sudah diatur'
+                      : 'Belum diatur'}
+                  </span>
+                </div>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="admin-settings-mfa-pin"
+                    type={showMfaPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoComplete="off"
+                    disabled={pinLockedByEnv}
+                    value={mfaPinInput}
+                    onChange={(e) => setMfaPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder={
+                      pinLockedByEnv
+                        ? 'Dikelola via Environment Server'
+                        : hasMfaPin
+                        ? 'Kosongkan jika tetap menggunakan PIN saat ini'
+                        : 'Masukkan 6 digit angka PIN'
+                    }
+                    className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm tracking-widest text-[#35373B] placeholder:tracking-normal disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:disabled:bg-slate-900"
+                  />
+                  {!pinLockedByEnv && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMfaPin((prev) => !prev)}
+                      aria-label={showMfaPin ? 'Sembunyikan PIN' : 'Tampilkan PIN'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    >
+                      {showMfaPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(passcodeLockedByEnv || pinLockedByEnv) && (
+                <p className="rounded-lg border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
+                  Variabel environment server (<code className="font-mono-tabular">ADMIN_PORTAL_PASSCODE</code> / <code className="font-mono-tabular">ADMIN_PORTAL_PIN</code>) aktif mengunci nilai di server.
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={mfaSaving || mfaLoading}
+                className="w-full rounded-lg bg-[#ED1F25] px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {mfaSaving ? 'Menyimpan...' : 'Simpan Keamanan MFA & PIN'}
+              </button>
+            </form>
+
+            {/* Admin Security / Password Card */}
+            <form
+              onSubmit={handleChangePassword}
+              className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#5DB9EA]" />
+                <h3 className="font-display text-base font-bold text-[#35373B] dark:text-white">
+                  Keamanan Akun Admin
+                </h3>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Perbarui password login akun administrator secara berkala untuk menjaga keamanan portal.
+              </p>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#35373B] dark:text-slate-200">
+                  Password Saat Ini
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#35373B] dark:text-slate-200">
+                  Password Baru
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={pwdSaving}
+                className="w-full rounded-lg bg-[#35373B] px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#5DB9EA] dark:text-slate-950 dark:hover:bg-[#4AAEE3]"
+              >
+                {pwdSaving ? 'Memproses...' : 'Ubah Password Admin'}
+              </button>
+            </form>
+          </div>
         </div>
       ) : (
         <div className="space-y-6">

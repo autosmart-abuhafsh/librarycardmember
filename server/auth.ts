@@ -67,33 +67,50 @@ export function verifySessionToken(token: string, secret: string): TokenPayload 
   }
 }
 
-export function signPortalGateToken(secret: string, ttlSeconds = 60 * 60): string {
-  const fullPayload = {
+export function signPortalGateToken(secret: string, ttlSeconds = 60 * 60, gasToken?: string): string {
+  const fullPayload: { purpose: string; exp: number; gasToken?: string } = {
     purpose: 'portal-gate',
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
+  if (gasToken) {
+    fullPayload.gasToken = gasToken;
+  }
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
-export function verifyPortalGateToken(token: string, secret: string): boolean {
+export function decodePortalGateToken(
+  token: string,
+  secret: string
+): { exp: number; gasToken?: string } | null {
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-  if (!encoded || !sig) return false;
+  if (!encoded || !sig) return null;
 
   const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-  if (!timingSafeMatch(sig, expectedSig)) return false;
+  if (!timingSafeMatch(sig, expectedSig)) return null;
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
       purpose?: string;
       exp?: number;
+      gasToken?: string;
     };
-    if (parsed.purpose !== 'portal-gate') return false;
-    return typeof parsed.exp === 'number' && parsed.exp >= Math.floor(Date.now() / 1000);
+    if (parsed.purpose !== 'portal-gate') return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return {
+      exp: parsed.exp,
+      gasToken: typeof parsed.gasToken === 'string' ? parsed.gasToken : undefined,
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function verifyPortalGateToken(token: string, secret: string): boolean {
+  return decodePortalGateToken(token, secret) !== null;
 }

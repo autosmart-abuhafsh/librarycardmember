@@ -221,6 +221,7 @@ export interface BrandingResponse {
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
   adminPortalPasscodeRequired?: boolean;
+  adminPortalPinRequired?: boolean;
   canClaimPortalPasscode?: boolean;
   backendMode?: 'local' | 'gas-proxy' | 'unconfigured';
 }
@@ -235,6 +236,17 @@ export interface ServerGasConfigResponse {
   mode: 'env' | 'server-db' | 'none';
   source: 'vercel-env' | 'server-env' | 'server-db' | 'none';
   maskedUrl: string;
+}
+
+export interface PortalSecurityResponse {
+  security: {
+    enabled: boolean;
+    hasPasscode: boolean;
+    hasPin: boolean;
+    managedByEnv?: boolean;
+    passcodeLockedByEnv?: boolean;
+    pinLockedByEnv?: boolean;
+  };
 }
 
 export const api = {
@@ -261,10 +273,16 @@ export const api = {
     if (healthMeta && typeof healthMeta === 'object') {
       const hm = healthMeta as {
         adminPortalPasscodeRequired?: boolean;
+        adminPortalPinRequired?: boolean;
         canClaimPortalPasscode?: boolean;
       };
       if (typeof hm.adminPortalPasscodeRequired === 'boolean') {
-        brandingRes.adminPortalPasscodeRequired = hm.adminPortalPasscodeRequired;
+        brandingRes.adminPortalPasscodeRequired =
+          Boolean(brandingRes.adminPortalPasscodeRequired) || hm.adminPortalPasscodeRequired;
+      }
+      if (typeof hm.adminPortalPinRequired === 'boolean') {
+        brandingRes.adminPortalPinRequired =
+          Boolean(brandingRes.adminPortalPinRequired) || hm.adminPortalPinRequired;
       }
       if (typeof hm.canClaimPortalPasscode === 'boolean') {
         brandingRes.canClaimPortalPasscode = hm.canClaimPortalPasscode;
@@ -274,17 +292,31 @@ export const api = {
     return brandingRes;
   },
 
-  unlockAdminPortal: (passcode: string) =>
+  unlockAdminPortal: (passcode: string, pin = '') =>
     request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-unlock', {
       method: 'POST',
-      body: JSON.stringify({ passcode }),
+      body: JSON.stringify({ passcode, pin }),
+      gasAction: 'portal_unlock',
+      gasPayload: { passcode, pin },
       skipUnauthorizedLogout: true,
     }),
 
-  claimAdminPortalPasscode: (passcode: string) =>
-    request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-claim', {
-      method: 'POST',
-      body: JSON.stringify({ passcode }),
+  getAdminPortalSecurity: () =>
+    request<PortalSecurityResponse>('/api/admin/portal-security', {
+      gasAction: 'admin_get_portal_security',
+      skipUnauthorizedLogout: true,
+    }),
+
+  updateAdminPortalSecurity: (payload: {
+    enabled?: boolean;
+    passcode?: string;
+    pin?: string;
+  }) =>
+    request<PortalSecurityResponse>('/api/admin/portal-security', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      gasAction: 'admin_update_portal_security',
+      gasPayload: payload,
       skipUnauthorizedLogout: true,
     }),
 
@@ -324,7 +356,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ identifier, password, portal }),
       gasAction: 'login',
-      gasPayload: { identifier, password, portal },
+      gasPayload: {
+        identifier,
+        password,
+        portal,
+        ...(portal === 'admin' && portalGateToken ? { portalToken: portalGateToken } : {}),
+      },
     }),
 
   me: () =>

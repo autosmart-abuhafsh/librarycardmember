@@ -34,7 +34,7 @@ export function LoginView({
   needsAdminSetup,
   passcodeRequired,
   adminPortalPasscodeRequired,
-  canClaimPortalPasscode,
+  adminPortalPinRequired,
   portalUnlocked,
   serverBackendMode,
   onPortalUnlocked,
@@ -47,7 +47,7 @@ export function LoginView({
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
   adminPortalPasscodeRequired: boolean;
-  canClaimPortalPasscode: boolean;
+  adminPortalPinRequired: boolean;
   portalUnlocked: boolean;
   serverBackendMode: 'local' | 'gas-proxy' | 'unconfigured' | null;
   onPortalUnlocked: () => void;
@@ -62,9 +62,11 @@ export function LoginView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Portal Admin passcode gate state
+  // Portal Admin dual MFA passcode + PIN gate state
   const [portalPasscode, setPortalPasscode] = useState('');
   const [showPortalPasscode, setShowPortalPasscode] = useState(false);
+  const [portalPin, setPortalPin] = useState('');
+  const [showPortalPin, setShowPortalPin] = useState(false);
   const [unlockingPortal, setUnlockingPortal] = useState(false);
   const [portalGateError, setPortalGateError] = useState('');
 
@@ -84,8 +86,7 @@ export function LoginView({
 
   const isAdminPortal = portalMode === 'admin';
   const isPortalLocked =
-    isAdminPortal && !portalUnlocked && (adminPortalPasscodeRequired || canClaimPortalPasscode);
-  const needsPortalClaim = isPortalLocked && !adminPortalPasscodeRequired && canClaimPortalPasscode;
+    isAdminPortal && !portalUnlocked && (adminPortalPasscodeRequired || adminPortalPinRequired);
   const activeBrowserGasUrl = getGasWebAppUrl();
   const isGasConnected = Boolean(activeBrowserGasUrl) || serverBackendMode === 'gas-proxy';
 
@@ -105,22 +106,26 @@ export function LoginView({
   const handleUnlockPortal = async (e: React.FormEvent) => {
     e.preventDefault();
     setPortalGateError('');
-    const trimmed = portalPasscode.trim();
-    if (!trimmed) {
-      setPortalGateError('Masukkan password akses Portal Admin.');
+    const trimmedPass = portalPasscode.trim();
+    const trimmedPin = portalPin.trim();
+    if (adminPortalPasscodeRequired && !trimmedPass) {
+      setPortalGateError('Masukkan password MFA akses Portal Admin.');
+      return;
+    }
+    if (adminPortalPinRequired && !/^\d{6}$/.test(trimmedPin)) {
+      setPortalGateError('Masukkan Kode PIN keamanan 6 digit angka.');
       return;
     }
     setUnlockingPortal(true);
     try {
-      const res = needsPortalClaim
-        ? await api.claimAdminPortalPasscode(trimmed)
-        : await api.unlockAdminPortal(trimmed);
+      const res = await api.unlockAdminPortal(trimmedPass, trimmedPin);
       setPortalGateToken(res.portalToken);
       setPortalPasscode('');
+      setPortalPin('');
       onPortalUnlocked();
     } catch (err) {
       setPortalGateError(
-        err instanceof Error ? err.message : 'Password akses Portal Admin tidak sesuai.'
+        err instanceof Error ? err.message : 'Password MFA atau Kode PIN keamanan tidak sesuai.'
       );
     } finally {
       setUnlockingPortal(false);
@@ -340,14 +345,10 @@ export function LoginView({
             <form onSubmit={handleUnlockPortal} className="space-y-5">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#35373B] dark:text-white">
-                  {needsPortalClaim
-                    ? 'Atur Password Akses Portal Admin'
-                    : 'Verifikasi Akses Portal Admin'}
+                  Verifikasi Keamanan Ganda Portal Admin
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  {needsPortalClaim
-                    ? 'Buat kata sandi kunci untuk melindungi halaman Portal Admin sebelum digunakan.'
-                    : 'Masukkan password akses khusus untuk membuka Portal Admin dan pengaturan tautan server.'}
+                  Masukkan {adminPortalPasscodeRequired && adminPortalPinRequired ? 'password MFA dan kode PIN 6 digit' : adminPortalPinRequired ? 'kode PIN keamanan 6 digit' : 'password akses khusus'} Administrator untuk membuka Portal Admin.
                 </p>
               </div>
 
@@ -360,42 +361,83 @@ export function LoginView({
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="portal-passcode"
-                  className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
-                >
-                  Password Akses Portal Admin
-                </label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5DB9EA]" />
-                  <input
-                    id="portal-passcode"
-                    type={showPortalPasscode ? 'text' : 'password'}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={portalPasscode}
-                    onChange={(e) => setPortalPasscode(e.target.value)}
-                    placeholder="Masukkan password akses Portal Admin"
-                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPortalPasscode((prev) => !prev)}
-                    aria-label={showPortalPasscode ? 'Sembunyikan password' : 'Tampilkan password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+              {adminPortalPasscodeRequired && (
+                <div>
+                  <label
+                    htmlFor="portal-passcode"
+                    className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
                   >
-                    {showPortalPasscode ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
+                    Password MFA Portal Admin
+                  </label>
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5DB9EA]" />
+                    <input
+                      id="portal-passcode"
+                      type={showPortalPasscode ? 'text' : 'password'}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={portalPasscode}
+                      onChange={(e) => setPortalPasscode(e.target.value)}
+                      placeholder="Masukkan password MFA Portal Admin"
+                      className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPortalPasscode((prev) => !prev)}
+                      aria-label={showPortalPasscode ? 'Sembunyikan password MFA' : 'Tampilkan password MFA'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    >
+                      {showPortalPasscode ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {adminPortalPinRequired && (
+                <div>
+                  <label
+                    htmlFor="portal-pin"
+                    className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                  >
+                    Kode PIN Keamanan (6 Digit)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#ED1F25]" />
+                    <input
+                      id="portal-pin"
+                      type={showPortalPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      required
+                      value={portalPin}
+                      onChange={(e) => setPortalPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="••••••"
+                      className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm tracking-[0.25em] text-[#35373B] placeholder:tracking-normal placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPortalPin((prev) => !prev)}
+                      aria-label={showPortalPin ? 'Sembunyikan PIN' : 'Tampilkan PIN'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    >
+                      {showPortalPin ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -403,16 +445,14 @@ export function LoginView({
                 className="w-full rounded-lg bg-[#ED1F25] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
               >
                 {unlockingPortal
-                  ? 'Memeriksa...'
-                  : needsPortalClaim
-                    ? 'Simpan & Buka Portal Admin'
-                    : 'Buka Portal Admin'}
+                  ? 'Memverifikasi Keamanan...'
+                  : 'Verifikasi MFA & Buka Portal Admin'}
               </button>
 
               <div className="flex items-start gap-2.5 rounded-xl border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-3.5 text-xs text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#5DB9EA]" />
                 <span>
-                  Akses Portal Admin dilindungi kata sandi khusus. Kembali ke{' '}
+                  Hanya Administrator resmi yang memiliki akses MFA &amp; PIN. Pengaturan kunci hanya tersedia di Pengaturan Dashboard Admin. Kembali ke{' '}
                   <button
                     type="button"
                     onClick={() => handlePortalSwitch('member')}

@@ -172,6 +172,38 @@ export function setStoredAdminPortalPasscodeHash(hash: string): void {
   ).run('admin_portal_passcode_hash', trimmed);
 }
 
+export function getStoredAdminPortalPinHash(): string {
+  const row = db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .get('admin_portal_pin_hash') as { value: string } | undefined;
+  return row?.value ? row.value.trim() : '';
+}
+
+export function setStoredAdminPortalPinHash(hash: string): void {
+  const trimmed = hash.trim();
+  if (!trimmed) {
+    db.prepare('DELETE FROM server_secrets WHERE key = ?').run('admin_portal_pin_hash');
+    return;
+  }
+  db.prepare(
+    'INSERT INTO server_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run('admin_portal_pin_hash', trimmed);
+}
+
+export function getStoredAdminPortalLockEnabled(): boolean | null {
+  const row = db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .get('admin_portal_lock_enabled') as { value: string } | undefined;
+  if (!row) return null;
+  return row.value === '1';
+}
+
+export function setStoredAdminPortalLockEnabled(enabled: boolean): void {
+  db.prepare(
+    'INSERT INTO server_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run('admin_portal_lock_enabled', enabled ? '1' : '0');
+}
+
 function seedInitialCatalogAndSettings(): void {
   const now = new Date().toISOString();
 

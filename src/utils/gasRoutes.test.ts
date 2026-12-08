@@ -55,6 +55,19 @@ test('resolveGasActionFromRoute maps all REST endpoints to GAS actions accuratel
     }
   );
 
+  assert.deepEqual(resolveGasActionFromRoute('GET', '/api/admin/portal-security'), {
+    action: 'admin_get_portal_security',
+    payload: {},
+  });
+
+  assert.deepEqual(
+    resolveGasActionFromRoute('PUT', '/api/admin/portal-security', { enabled: true, pin: '123456' }),
+    {
+      action: 'admin_update_portal_security',
+      payload: { enabled: true, pin: '123456' },
+    }
+  );
+
   assert.equal(resolveGasActionFromRoute('GET', '/api/unknown/route'), null);
 });
 
@@ -150,12 +163,14 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
   const prevGas = process.env.GAS_WEB_APP_URL;
   const prevViteGas = process.env.VITE_GAS_WEB_APP_URL;
   const prevPortalPasscode = process.env.ADMIN_PORTAL_PASSCODE;
+  const prevPortalPin = process.env.ADMIN_PORTAL_PIN;
   const prevFetch = globalThis.fetch;
 
   try {
     delete process.env.GAS_WEB_APP_URL;
     delete process.env.VITE_GAS_WEB_APP_URL;
     delete process.env.ADMIN_PORTAL_PASSCODE;
+    delete process.env.ADMIN_PORTAL_PIN;
 
     // 1. Health check without GAS_WEB_APP_URL
     const healthCall = createMockReqRes('GET', '/api/health');
@@ -164,6 +179,7 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     assert.equal(healthResult.status, 200);
     assert.equal(healthResult.json.gasConfigured, false);
     assert.equal(healthResult.json.adminPortalPasscodeRequired, false);
+    assert.equal(healthResult.json.adminPortalPinRequired, false);
 
     // 2. Public branding without GAS_WEB_APP_URL returns clean 200 unconfigured payload
     const unconfiguredBranding = createMockReqRes('GET', '/api/public/branding');
@@ -188,9 +204,19 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
 
     // 4. Login WITH GAS_WEB_APP_URL forwards to GAS and returns Admin session
     process.env.GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbTestDeploy/exec';
-    let capturedBody: Record<string, unknown> | null = null;
+    const capture: { body: Record<string, unknown> | null } = { body: null };
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      capture.body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      if (capture.body.action === 'portal_unlock') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            data: { unlocked: true, portalToken: 'gas-portal-tok' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response(
         JSON.stringify({
           ok: true,
@@ -214,7 +240,7 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     assert.equal(configuredResult.status, 200);
     assert.equal(configuredResult.json.token, 'gas-token-123');
     assert.equal(configuredResult.json.user.role, 'admin');
-    assert.deepEqual(capturedBody, {
+    assert.deepEqual(capture.body, {
       action: 'login',
       token: '',
       payload: {
@@ -224,8 +250,9 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
       },
     });
 
-    // 5. With ADMIN_PORTAL_PASSCODE set, admin login requires X-Portal-Token from portal-unlock
+    // 5. Dual MFA Passcode + Security PIN enforcement
     process.env.ADMIN_PORTAL_PASSCODE = 'test-passcode';
+    process.env.ADMIN_PORTAL_PIN = '123456';
 
     const lockedLogin = createMockReqRes('POST', '/api/auth/login', {
       identifier: 'Muhammad',
@@ -235,14 +262,16 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     await handler(lockedLogin.req as never, lockedLogin.res as never);
     assert.equal(lockedLogin.getResult().status, 403);
 
-    const badUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
-      passcode: 'wrong-passcode',
+    const wrongPinUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
+      passcode: 'test-passcode',
+      pin: '000000',
     });
-    await handler(badUnlock.req as never, badUnlock.res as never);
-    assert.equal(badUnlock.getResult().status, 401);
+    await handler(wrongPinUnlock.req as never, wrongPinUnlock.res as never);
+    assert.equal(wrongPinUnlock.getResult().status, 401);
 
     const goodUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
       passcode: 'test-passcode',
+      pin: '123456',
     });
     await handler(goodUnlock.req as never, goodUnlock.res as never);
     const unlockResult = goodUnlock.getResult();
@@ -262,6 +291,7 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     );
     await handler(unlockedLogin.req as never, unlockedLogin.res as never);
     assert.equal(unlockedLogin.getResult().status, 200);
+    assert.equal((capture.body?.payload as Record<string, unknown> | undefined)?.portalToken, 'gas-portal-tok');
   } finally {
     globalThis.fetch = prevFetch;
     if (prevGas === undefined) delete process.env.GAS_WEB_APP_URL;
@@ -270,5 +300,7 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     else process.env.VITE_GAS_WEB_APP_URL = prevViteGas;
     if (prevPortalPasscode === undefined) delete process.env.ADMIN_PORTAL_PASSCODE;
     else process.env.ADMIN_PORTAL_PASSCODE = prevPortalPasscode;
+    if (prevPortalPin === undefined) delete process.env.ADMIN_PORTAL_PIN;
+    else process.env.ADMIN_PORTAL_PIN = prevPortalPin;
   }
 });

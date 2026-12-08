@@ -60,6 +60,7 @@ function doPost(e) {
       'admin_delete_category',
       'admin_update_card',
       'admin_update_settings',
+      'admin_update_portal_security',
     ];
 
     if (writeActions.indexOf(action) !== -1) {
@@ -147,6 +148,13 @@ function dispatchAction_(action, token, payload) {
       return { settings: getSettings_() };
     case 'admin_update_settings':
       return handleAdminUpdateSettings_(requireAdmin_(token), payload);
+    case 'portal_unlock':
+      return handlePortalUnlock_(payload);
+    case 'admin_get_portal_security':
+      requireAdmin_(token);
+      return { security: getPortalSecurityStatusInGas_() };
+    case 'admin_update_portal_security':
+      return handleAdminUpdatePortalSecurity_(requireAdmin_(token), payload);
     default:
       throw httpError_(404, 'Action API tidak dikenali: ' + action);
   }
@@ -411,11 +419,80 @@ function verifySessionToken_(token) {
   try {
     var decoded = Utilities.newBlob(Utilities.base64DecodeWebSafe(payloadB64)).getDataAsString('UTF-8');
     var parsed = JSON.parse(decoded);
+    if (parsed && parsed.purpose && parsed.purpose !== 'session') return null;
     if (!parsed || !parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
     return parsed;
   } catch (err) {
     return null;
   }
+}
+
+function signPortalGateTokenInGas_() {
+  var now = Date.now();
+  var payload = {
+    purpose: 'portal-gate',
+    iat: now,
+    exp: now + 1000 * 60 * 60,
+  };
+  var payloadB64 = Utilities.base64EncodeWebSafe(JSON.stringify(payload));
+  var sigBytes = Utilities.computeHmacSha256Signature(payloadB64, getSessionSecret_());
+  var sigB64 = Utilities.base64EncodeWebSafe(sigBytes);
+  return payloadB64 + '.' + sigB64;
+}
+
+function verifyPortalGateTokenInGas_(token) {
+  if (!token || typeof token !== 'string') return false;
+  var parts = token.split('.');
+  if (parts.length !== 2) return false;
+  var payloadB64 = parts[0];
+  var sigB64 = parts[1];
+  var expectedSigBytes = Utilities.computeHmacSha256Signature(payloadB64, getSessionSecret_());
+  var expectedSigB64 = Utilities.base64EncodeWebSafe(expectedSigBytes);
+  if (!constantTimeEqual_(sigB64, expectedSigB64)) return false;
+  try {
+    var decoded = Utilities.newBlob(Utilities.base64DecodeWebSafe(payloadB64)).getDataAsString('UTF-8');
+    var parsed = JSON.parse(decoded);
+    return Boolean(parsed && parsed.purpose === 'portal-gate' && parsed.exp && parsed.exp >= Date.now());
+  } catch (err) {
+    return false;
+  }
+}
+
+function getPortalSecurityConfigInGas_() {
+  var props = PropertiesService.getScriptProperties();
+  var passHash = toStr_(props.getProperty('ADMIN_PORTAL_PASSCODE_HASH')).trim();
+  var pinHash = toStr_(props.getProperty('ADMIN_PORTAL_PIN_HASH')).trim();
+  var passPlain = toStr_(props.getProperty('ADMIN_PORTAL_PASSCODE')).trim();
+  var pinPlain = toStr_(props.getProperty('ADMIN_PORTAL_PIN')).trim();
+  var hasPasscode = Boolean(passHash || passPlain);
+  var hasPin = Boolean(pinHash || pinPlain);
+  var lockFlag = props.getProperty('ADMIN_PORTAL_LOCK_ENABLED');
+  var enabled = lockFlag === null ? (hasPasscode || hasPin) : lockFlag === '1';
+  var active = enabled && (hasPasscode || hasPin);
+  return {
+    enabled: enabled,
+    active: active,
+    hasPasscode: hasPasscode,
+    hasPin: hasPin,
+    passcodeRequired: active && hasPasscode,
+    pinRequired: active && hasPin,
+    passHash: passHash,
+    pinHash: pinHash,
+    passPlain: passPlain,
+    pinPlain: pinPlain,
+  };
+}
+
+function getPortalSecurityStatusInGas_() {
+  var cfg = getPortalSecurityConfigInGas_();
+  return {
+    enabled: cfg.enabled,
+    hasPasscode: cfg.hasPasscode,
+    hasPin: cfg.hasPin,
+    managedByEnv: false,
+    passcodeLockedByEnv: false,
+    pinLockedByEnv: false,
+  };
 }
 
 function assertSafeHttpUrl_(rawUrl, allowRelativeOrDataImage) {
@@ -692,11 +769,78 @@ function handlePublicBranding_() {
     return u.role === 'admin';
   });
   var passcodeRequired = Boolean(PropertiesService.getScriptProperties().getProperty('ADMIN_SETUP_PASSCODE'));
+  var portalSec = getPortalSecurityConfigInGas_();
   return {
     settings: getSettings_(),
     needsAdminSetup: !hasAdmin,
     passcodeRequired: passcodeRequired,
+    adminPortalPasscodeRequired: portalSec.passcodeRequired,
+    adminPortalPinRequired: portalSec.pinRequired,
+    canClaimPortalPasscode: false,
+    portalSecurityConfiguredInGas: portalSec.active,
   };
+}
+
+function handlePortalUnlock_(payload) {
+  var cfg = getPortalSecurityConfigInGas_();
+  if (!cfg.active) {
+    return {
+      unlocked: true,
+      portalToken: signPortalGateTokenInGas_(),
+    };
+  }
+  var passcode = toStr_(payload.passcode).trim();
+  var pin = toStr_(payload.pin).trim();
+
+  if (cfg.passcodeRequired) {
+    var passOk = cfg.passHash
+      ? verifyPassword_(passcode, cfg.passHash)
+      : constantTimeEqual_(passcode, cfg.passPlain);
+    if (!passOk) {
+      throw httpError_(401, 'Password MFA atau Kode PIN keamanan Portal Admin salah.');
+    }
+  }
+  if (cfg.pinRequired) {
+    var pinOk = cfg.pinHash
+      ? verifyPassword_(pin, cfg.pinHash)
+      : constantTimeEqual_(pin, cfg.pinPlain);
+    if (!pinOk) {
+      throw httpError_(401, 'Password MFA atau Kode PIN keamanan Portal Admin salah.');
+    }
+  }
+  return {
+    unlocked: true,
+    portalToken: signPortalGateTokenInGas_(),
+  };
+}
+
+function handleAdminUpdatePortalSecurity_(admin, payload) {
+  var props = PropertiesService.getScriptProperties();
+  var cfg = getPortalSecurityConfigInGas_();
+  var enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : cfg.enabled;
+  var newPasscode = payload.passcode !== undefined ? toStr_(payload.passcode).trim() : '';
+  var newPin = payload.pin !== undefined ? toStr_(payload.pin).trim() : '';
+
+  if (newPasscode && newPasscode.length < 4) {
+    throw httpError_(400, 'Password MFA Portal Admin minimal 4 karakter.');
+  }
+  if (newPin && !/^\d{6}$/.test(newPin)) {
+    throw httpError_(400, 'Kode PIN keamanan harus terdiri dari 6 digit angka.');
+  }
+  if (enabled && !newPasscode && !cfg.hasPasscode && !newPin && !cfg.hasPin) {
+    throw httpError_(400, 'Atur minimal Password MFA atau Kode PIN 6 digit sebelum mengaktifkan kunci.');
+  }
+
+  if (newPasscode) {
+    props.setProperty('ADMIN_PORTAL_PASSCODE_HASH', hashPassword_(newPasscode));
+  }
+  if (newPin) {
+    props.setProperty('ADMIN_PORTAL_PIN_HASH', hashPassword_(newPin));
+  }
+  props.setProperty('ADMIN_PORTAL_LOCK_ENABLED', enabled ? '1' : '0');
+
+  recordActivity_(admin, 'PORTAL_SECURITY', 'Memperbarui konfigurasi Kunci Keamanan Ganda (MFA & PIN) Portal Admin.');
+  return { security: getPortalSecurityStatusInGas_() };
 }
 
 function handleBootstrapAdmin_(payload) {
@@ -760,6 +904,14 @@ function handleLogin_(payload) {
     throw httpError_(400, 'ID Member / Username dan password wajib diisi.');
   }
 
+  var portalSec = getPortalSecurityConfigInGas_();
+  if (portal === 'admin' && portalSec.active) {
+    var portalToken = toStr_(payload.portalToken).trim();
+    if (!verifyPortalGateTokenInGas_(portalToken)) {
+      throw httpError_(403, 'Verifikasi Password MFA dan Kode PIN Portal Admin terlebih dahulu.');
+    }
+  }
+
   var users = getAllUsersRaw_();
   var matched = null;
   for (var i = 0; i < users.length; i++) {
@@ -779,6 +931,9 @@ function handleLogin_(payload) {
   }
   if (portal === 'admin' && matched.role !== 'admin') {
     throw httpError_(403, 'Akses ditolak: Portal ini khusus Administrator Autosmart. Gunakan portal login Member.');
+  }
+  if (portal !== 'admin' && matched.role === 'admin') {
+    throw httpError_(403, 'Akun Administrator hanya dapat masuk melalui Portal Admin yang terproteksi MFA & PIN.');
   }
   if (matched.role === 'member' && matched.status !== 'Active') {
     throw httpError_(403, 'Akun Anda berstatus ' + matched.status + '. Silakan hubungi Admin Autosmart.');
