@@ -1,4 +1,4 @@
-import { isValidGasWebAppUrl } from './domain';
+import { isValidGasWebAppUrl } from './domain.ts';
 
 export interface ResolvedGasAction {
   action: string;

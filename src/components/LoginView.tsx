@@ -379,6 +379,9 @@ export function LoginView({
                     id="login-identifier"
                     type="text"
                     autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
@@ -405,6 +408,9 @@ export function LoginView({
                     id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

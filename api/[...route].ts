@@ -1,10 +1,5 @@
+import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isValidGasWebAppUrl } from '../src/utils/domain';
-import {
-  forwardRequestToGas,
-  maskGasWebAppUrl,
-  resolveGasActionFromRoute,
-} from '../src/utils/gasRoutes';
 
 type VercelLikeRequest = IncomingMessage & {
   body?: unknown;
@@ -12,6 +7,254 @@ type VercelLikeRequest = IncomingMessage & {
 };
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7;
+
+function isValidGasWebAppUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname === 'script.google.com' ||
+      parsed.hostname === 'script.googleusercontent.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function maskGasWebAppUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const segments = parsed.pathname.split('/');
+    const sIdx = segments.indexOf('s');
+    if (sIdx !== -1 && segments[sIdx + 1] && segments[sIdx + 1].length > 12) {
+      const id = segments[sIdx + 1];
+      segments[sIdx + 1] = `${id.slice(0, 6)}...${id.slice(-4)}`;
+    }
+    return `${parsed.origin}${segments.join('/')}`;
+  } catch {
+    return '';
+  }
+}
+
+function resolveGasActionFromRoute(
+  method: string,
+  pathname: string,
+  body: Record<string, unknown> = {}
+): { action: string; payload: Record<string, unknown> } | null {
+  const cleanMethod = method.trim().toUpperCase();
+  const cleanPath = pathname.trim().replace(/\/+$/, '') || '/';
+
+  if (cleanMethod === 'GET' && cleanPath === '/api/public/branding') {
+    return { action: 'public_branding', payload: {} };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/auth/bootstrap-admin') {
+    return { action: 'bootstrap_admin', payload: body };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/auth/login') {
+    return { action: 'login', payload: body };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/auth/me') {
+    return { action: 'me', payload: {} };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/auth/change-password') {
+    return { action: 'change_password', payload: body };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/upload') {
+    return { action: 'upload_image', payload: body };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/member/dashboard') {
+    return { action: 'member_dashboard', payload: {} };
+  }
+  if (cleanMethod === 'PUT' && cleanPath === '/api/member/profile') {
+    return { action: 'member_update_profile', payload: body };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/member/card') {
+    return { action: 'member_card', payload: {} };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/overview') {
+    return { action: 'admin_overview', payload: {} };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/members') {
+    return { action: 'admin_list_members', payload: {} };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/admin/members') {
+    return { action: 'admin_create_member', payload: body };
+  }
+
+  const resetPwdMatch = cleanPath.match(/^\/api\/admin\/members\/([^/]+)\/reset-password$/);
+  if (cleanMethod === 'POST' && resetPwdMatch) {
+    return {
+      action: 'admin_reset_password',
+      payload: { ...body, uid: decodeURIComponent(resetPwdMatch[1]) },
+    };
+  }
+
+  const memberMatch = cleanPath.match(/^\/api\/admin\/members\/([^/]+)$/);
+  if (memberMatch) {
+    const uid = decodeURIComponent(memberMatch[1]);
+    if (cleanMethod === 'PUT') {
+      return { action: 'admin_update_member', payload: { ...body, uid } };
+    }
+    if (cleanMethod === 'DELETE') {
+      return { action: 'admin_delete_member', payload: { uid } };
+    }
+  }
+
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/library') {
+    return { action: 'admin_list_library', payload: {} };
+  }
+  if (cleanMethod === 'POST' && cleanPath === '/api/admin/library') {
+    return { action: 'admin_create_library', payload: body };
+  }
+
+  const libraryMatch = cleanPath.match(/^\/api\/admin\/library\/([^/]+)$/);
+  if (libraryMatch) {
+    const id = decodeURIComponent(libraryMatch[1]);
+    if (cleanMethod === 'PUT') {
+      return { action: 'admin_update_library', payload: { ...body, id } };
+    }
+    if (cleanMethod === 'DELETE') {
+      return { action: 'admin_delete_library', payload: { id } };
+    }
+  }
+
+  if (cleanMethod === 'POST' && cleanPath === '/api/admin/categories') {
+    return { action: 'admin_create_category', payload: body };
+  }
+
+  const categoryMatch = cleanPath.match(/^\/api\/admin\/categories\/([^/]+)$/);
+  if (categoryMatch) {
+    const id = decodeURIComponent(categoryMatch[1]);
+    if (cleanMethod === 'PUT') {
+      return { action: 'admin_update_category', payload: { ...body, id } };
+    }
+    if (cleanMethod === 'DELETE') {
+      return { action: 'admin_delete_category', payload: { id } };
+    }
+  }
+
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/member-cards') {
+    return { action: 'admin_list_cards', payload: {} };
+  }
+
+  const cardMatch = cleanPath.match(/^\/api\/admin\/member-cards\/([^/]+)$/);
+  if (cleanMethod === 'PUT' && cardMatch) {
+    return {
+      action: 'admin_update_card',
+      payload: { ...body, userId: decodeURIComponent(cardMatch[1]) },
+    };
+  }
+
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/activities') {
+    return { action: 'admin_list_activities', payload: {} };
+  }
+  if (cleanMethod === 'GET' && cleanPath === '/api/admin/settings') {
+    return { action: 'admin_get_settings', payload: {} };
+  }
+  if (cleanMethod === 'PUT' && cleanPath === '/api/admin/settings') {
+    return { action: 'admin_update_settings', payload: body };
+  }
+
+  return null;
+}
+
+async function forwardRequestToGas(params: {
+  gasUrl: string;
+  action: string;
+  token?: string;
+  payload?: Record<string, unknown>;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { gasUrl, action, token = '', payload = {} } = params;
+
+  if (!isValidGasWebAppUrl(gasUrl)) {
+    return {
+      status: 503,
+      body: { error: 'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.' },
+    };
+  }
+
+  let upstreamRes: Response;
+  try {
+    upstreamRes = await fetch(gasUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({ action, token, payload }),
+      redirect: 'follow',
+    });
+  } catch {
+    return {
+      status: 502,
+      body: {
+        error: 'Koneksi ke server database Google Apps Script gagal. Coba beberapa saat lagi.',
+      },
+    };
+  }
+
+  if (!upstreamRes.ok) {
+    return {
+      status: 502,
+      body: {
+        error: `Server database merespons status ${upstreamRes.status}. Periksa deployment Web App GAS.`,
+      },
+    };
+  }
+
+  const text = await upstreamRes.text();
+  let envelope: {
+    ok?: boolean;
+    status?: number;
+    data?: Record<string, unknown>;
+    error?: string;
+  };
+  try {
+    envelope = JSON.parse(text) as typeof envelope;
+  } catch {
+    return {
+      status: 502,
+      body: {
+        error:
+          'Respons server Google Apps Script tidak valid (bukan JSON). Pastikan akses Web App diatur ke "Anyone".',
+      },
+    };
+  }
+
+  if (envelope.ok === false) {
+    const status =
+      typeof envelope.status === 'number' && envelope.status >= 400 && envelope.status < 600
+        ? envelope.status
+        : 500;
+    return {
+      status,
+      body: {
+        error: envelope.error || `Permintaan gagal (${status}).`,
+      },
+    };
+  }
+
+  const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<
+    string,
+    unknown
+  >;
+
+  if (action === 'public_branding') {
+    return {
+      status: 200,
+      body: {
+        ...data,
+        backendMode: 'gas-proxy',
+      },
+    };
+  }
+
+  return { status: 200, body: data };
+}
 
 function sendJson(res: ServerResponse, status: number, data: Record<string, unknown>): void {
   res.statusCode = status;
@@ -26,6 +269,53 @@ function getBearerToken(req: VercelLikeRequest): string {
     return header.slice('Bearer '.length).trim();
   }
   return '';
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getEnvAdminCredentials(): { username: string; password: string; secret: string } | null {
+  const username = (process.env.ADMIN_DEFAULT_USERNAME || '').trim().toLowerCase();
+  const password = process.env.ADMIN_DEFAULT_PASSWORD || '';
+  if (!username || password.length < 6) return null;
+  const secret =
+    process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+      ? process.env.SESSION_SECRET
+      : crypto.createHash('sha256').update(`${username}:${password}`).digest('hex');
+  return { username, password, secret };
+}
+
+function signEnvAdminToken(uid: string, secret: string): string {
+  const payload = {
+    uid,
+    role: 'admin',
+    exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyEnvAdminToken(token: string, secret: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return false;
+  const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  if (!timingSafeEqualStr(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
 }
 
 async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unknown>> {
@@ -150,13 +440,6 @@ export default async function handler(
     return;
   }
 
-  if (!hasValidGasUrl) {
-    sendJson(res, 503, {
-      error: 'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.',
-    });
-    return;
-  }
-
   let body: Record<string, unknown> = {};
   if (method !== 'GET' && method !== 'HEAD') {
     try {
@@ -170,6 +453,61 @@ export default async function handler(
   }
 
   const token = getBearerToken(req);
+
+  // Fallback for env-configured default Admin before GAS_WEB_APP_URL is connected on Vercel
+  if (!hasValidGasUrl) {
+    const envAdmin = getEnvAdminCredentials();
+    if (envAdmin && method === 'POST' && pathname === '/api/auth/login') {
+      const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (
+        (identifier === envAdmin.username || identifier === 'admin-0001') &&
+        timingSafeEqualStr(password, envAdmin.password)
+      ) {
+        const now = new Date().toISOString();
+        const adminUser = {
+          uid: 'env-admin-0001',
+          memberId: 'ADMIN-0001',
+          username: envAdmin.username,
+          fullName: envAdmin.username.charAt(0).toUpperCase() + envAdmin.username.slice(1),
+          email: '',
+          phone: '',
+          photoURL: '',
+          role: 'admin',
+          memberCategory: 'Administrator',
+          joinDate: now.slice(0, 10),
+          expiryDate: '',
+          status: 'Active',
+          createdAt: now,
+          updatedAt: now,
+        };
+        sendJson(res, 200, {
+          token: signEnvAdminToken(adminUser.uid, envAdmin.secret),
+          user: adminUser,
+        });
+        return;
+      }
+      sendJson(res, 401, { error: 'ID Member / Username atau Password salah.' });
+      return;
+    }
+
+    if (envAdmin && token && verifyEnvAdminToken(token, envAdmin.secret) && pathname === '/api/admin/gas-config') {
+      if (method === 'GET') {
+        sendJson(res, 200, {
+          configured: false,
+          mode: 'none',
+          source: 'none',
+          maskedUrl: '',
+        });
+        return;
+      }
+    }
+
+    sendJson(res, 503, {
+      error: 'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.',
+    });
+    return;
+  }
 
   if (pathname === '/api/admin/gas-config') {
     const auth = await verifyAdminViaGas(configuredGasUrl, token);
