@@ -136,6 +136,24 @@ export function getOrCreateSessionSecret(): string {
   return generated;
 }
 
+export function getStoredGasWebAppUrl(): string {
+  const row = db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .get('gas_web_app_url') as { value: string } | undefined;
+  return row?.value ? row.value.trim() : '';
+}
+
+export function setStoredGasWebAppUrl(rawUrl: string): void {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    db.prepare('DELETE FROM server_secrets WHERE key = ?').run('gas_web_app_url');
+    return;
+  }
+  db.prepare(
+    'INSERT INTO server_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run('gas_web_app_url', trimmed);
+}
+
 function seedInitialCatalogAndSettings(): void {
   const now = new Date().toISOString();
 

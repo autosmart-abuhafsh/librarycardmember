@@ -62,6 +62,7 @@ Aplikasi berjalan di `http://localhost:3000`. Saat pertama kali dijalankan tanpa
    - Framework Preset: **Vite**
    - Build Command: `npm run build`
    - Output Directory: `dist`
-4. Tambahkan Environment Variable di Vercel:
-   - `VITE_GAS_WEB_APP_URL` = URL deployment Web App Google Apps Script Anda (`https://script.google.com/macros/s/.../exec`).
-5. Klik **Deploy**. Aplikasi siap diakses dari browser HP/PC dan dapat di-install sebagai PWA.
+4. Tambahkan Environment Variable di Vercel (**Project Settings → Environment Variables**):
+   - **`GAS_WEB_APP_URL`** = URL deployment Web App Google Apps Script Anda (`https://script.google.com/macros/s/.../exec`).
+   - Variabel `GAS_WEB_APP_URL` disimpan secara **rahasia di sisi server** melalui Vercel Serverless Proxy (`/api/[...route].ts`), sehingga tidak terekspos di browser dan langsung aktif untuk seluruh perangkat/member tanpa setup ulang.
+5. Klik **Deploy** (atau **Redeploy** setelah menambah Environment Variable). Aplikasi siap diakses dari browser HP/PC dan dapat di-install sebagai PWA.

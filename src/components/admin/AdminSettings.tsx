@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Code2,
@@ -16,12 +16,13 @@ import {
 import type { AppSettings, CardTemplateId } from '../../types';
 import {
   api,
+  getActiveBackendMode,
   getEnvGasWebAppUrl,
   getGasWebAppUrl,
-  isGasModeActive,
   setGasWebAppUrl,
   testGasConnection,
   type GasTestResult,
+  type ServerGasConfigResponse,
 } from '../../services/api';
 import { OFFICIAL_LOGO_PATH } from '../../utils/domain';
 import { GAS_CODE_SCRIPT, GAS_SETUP_SCRIPT } from '../../utils/gasTemplates';
@@ -63,11 +64,30 @@ export function AdminSettings({
 
   // Google Apps Script + Sheets Integration state
   const [gasUrlInput, setGasUrlInput] = useState(getGasWebAppUrl());
+  const [serverGasConfig, setServerGasConfig] = useState<ServerGasConfigResponse | null>(null);
   const [testingGas, setTestingGas] = useState(false);
+  const [savingGas, setSavingGas] = useState(false);
   const [gasTestResult, setGasTestResult] = useState<GasTestResult | null>(null);
   const [copiedFile, setCopiedFile] = useState<'setup' | 'code' | null>(null);
   const envGasUrl = getEnvGasWebAppUrl();
-  const gasActive = isGasModeActive();
+  const activeBackendMode = getActiveBackendMode();
+  const serverGasConfigured = Boolean(serverGasConfig?.configured);
+  const gasActive = activeBackendMode !== 'local' || serverGasConfigured;
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAdminGasConfig()
+      .then((cfg) => {
+        if (!cancelled) setServerGasConfig(cfg);
+      })
+      .catch(() => {
+        // Ignore if direct browser GAS override bypasses local proxy
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,7 +135,12 @@ export function AdminSettings({
     setTestingGas(true);
     setGasTestResult(null);
     try {
-      const res = await testGasConnection(gasUrlInput);
+      let res: GasTestResult;
+      try {
+        res = await api.testServerGasConnection(gasUrlInput);
+      } catch {
+        res = await testGasConnection(gasUrlInput);
+      }
       setGasTestResult(res);
       showToast(
         'Koneksi GAS Berhasil',
@@ -128,25 +153,52 @@ export function AdminSettings({
     }
   };
 
-  const handleSaveGasUrl = (e: React.FormEvent) => {
+  const handleSaveGasUrl = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmed = gasUrlInput.trim();
+    if (!trimmed) return;
+    setSavingGas(true);
     try {
-      setGasWebAppUrl(gasUrlInput);
+      const saved = await api.saveAdminGasConfig(trimmed);
+      setServerGasConfig(saved);
+      setGasWebAppUrl('');
       showToast(
-        'Endpoint GAS Disimpan',
-        'Aplikasi beralih ke backend Google Apps Script. Silakan login ulang di database Google Sheets.'
+        'Endpoint GAS Disimpan di Server',
+        'Seluruh perangkat dan browser sekarang terhubung ke Google Apps Script. Silakan login ulang dengan akun Admin di Google Sheets.'
       );
       onBackendReconfigured?.();
     } catch (err) {
-      showToast('URL Tidak Valid', err instanceof Error ? err.message : 'Error', 'error');
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS.';
+      if (msg.includes('Vercel') || msg.includes('Environment Variable')) {
+        showToast('Kelola via Environment Variable', msg, 'error');
+      } else {
+        try {
+          setGasWebAppUrl(trimmed);
+          showToast(
+            'Endpoint GAS Disimpan',
+            'Aplikasi beralih ke backend Google Apps Script. Untuk sinkron di semua perangkat Vercel, atur juga GAS_WEB_APP_URL di Vercel.'
+          );
+          onBackendReconfigured?.();
+        } catch (localErr) {
+          showToast('URL Tidak Valid', localErr instanceof Error ? localErr.message : 'Error', 'error');
+        }
+      }
+    } finally {
+      setSavingGas(false);
     }
   };
 
-  const handleResetToLocalBackend = () => {
+  const handleResetToLocalBackend = async () => {
+    try {
+      await api.clearAdminGasConfig();
+    } catch {
+      // Ignore if running without local Node proxy
+    }
     setGasWebAppUrl('');
     setGasUrlInput(envGasUrl);
     setGasTestResult(null);
-    showToast('Kembali ke Server Lokal', 'Override URL GAS dihapus.');
+    setServerGasConfig({ configured: false, mode: 'none', source: 'none', maskedUrl: '' });
+    showToast('Kembali ke Server Lokal', 'Konfigurasi GAS dinonaktifkan.');
     onBackendReconfigured?.();
   };
 
@@ -211,7 +263,11 @@ export function AdminSettings({
         <span className="font-mono-tabular text-[11px] font-semibold text-slate-500 dark:text-slate-400">
           Backend Aktif:{' '}
           <strong className={gasActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#5DB9EA]'}>
-            {gasActive ? 'Google Apps Script (Sheets)' : 'Server Lokal (SQLite)'}
+            {serverGasConfigured
+              ? 'Google Apps Script (Server Proxy)'
+              : gasActive
+              ? 'Google Apps Script (Browser/Env)'
+              : 'Server Lokal (SQLite)'}
           </strong>
         </span>
       </div>
@@ -486,10 +542,17 @@ export function AdminSettings({
                     Koneksi Google Apps Script Web App
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Hubungkan portal ke Google Sheets melalui Web App URL dari <code className="font-mono-tabular">code.gs</code>. Anda juga dapat mengatur <code className="font-mono-tabular">VITE_GAS_WEB_APP_URL</code> di Vercel Environment Variables agar langsung aktif untuk semua pengguna.
+                    Hubungkan portal ke Google Sheets melalui Web App URL dari <code className="font-mono-tabular">code.gs</code>. Di Vercel, simpan URL pada Environment Variable <code className="font-mono-tabular">GAS_WEB_APP_URL</code> (rahasia di server) lalu Redeploy agar otomatis aktif untuk semua perangkat tanpa input ulang.
                   </p>
                 </div>
               </div>
+
+              {serverGasConfig?.configured && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                  Server Proxy GAS aktif ({serverGasConfig.source === 'vercel-env' ? 'Vercel Env' : serverGasConfig.source === 'server-env' ? 'Server Env' : 'Database Server'}):{' '}
+                  <span className="font-mono-tabular break-all">{serverGasConfig.maskedUrl}</span>
+                </div>
+              )}
 
               {envGasUrl && (
                 <div className="rounded-lg border border-[#5DB9EA]/30 bg-[#EAF6FD]/60 p-3 text-xs text-slate-700 dark:bg-sky-950/40 dark:text-slate-200">
@@ -532,14 +595,14 @@ export function AdminSettings({
 
                 <button
                   type="submit"
-                  disabled={!gasUrlInput.trim()}
+                  disabled={savingGas || !gasUrlInput.trim() || serverGasConfig?.mode === 'env'}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#ED1F25] px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  Simpan &amp; Aktifkan GAS
+                  {savingGas ? 'Menyimpan...' : 'Simpan & Aktifkan GAS'}
                 </button>
 
-                {gasActive && !envGasUrl && (
+                {gasActive && !envGasUrl && serverGasConfig?.mode !== 'env' && (
                   <button
                     type="button"
                     onClick={handleResetToLocalBackend}

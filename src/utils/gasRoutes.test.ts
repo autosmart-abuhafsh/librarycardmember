@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  forwardRequestToGas,
+  maskGasWebAppUrl,
+  resolveGasActionFromRoute,
+} from './gasRoutes';
+
+test('resolveGasActionFromRoute maps all REST endpoints to GAS actions accurately', () => {
+  assert.deepEqual(resolveGasActionFromRoute('GET', '/api/public/branding'), {
+    action: 'public_branding',
+    payload: {},
+  });
+
+  assert.deepEqual(
+    resolveGasActionFromRoute('POST', '/api/auth/login', {
+      identifier: 'muhammad',
+      password: 'secret',
+      portal: 'admin',
+    }),
+    {
+      action: 'login',
+      payload: { identifier: 'muhammad', password: 'secret', portal: 'admin' },
+    }
+  );
+
+  assert.deepEqual(
+    resolveGasActionFromRoute('PUT', '/api/admin/members/usr-123', { status: 'Suspended' }),
+    {
+      action: 'admin_update_member',
+      payload: { status: 'Suspended', uid: 'usr-123' },
+    }
+  );
+
+  assert.deepEqual(
+    resolveGasActionFromRoute('POST', '/api/admin/members/usr-123/reset-password', {
+      newPassword: 'newpassword123',
+    }),
+    {
+      action: 'admin_reset_password',
+      payload: { newPassword: 'newpassword123', uid: 'usr-123' },
+    }
+  );
+
+  assert.deepEqual(resolveGasActionFromRoute('DELETE', '/api/admin/library/lib-1'), {
+    action: 'admin_delete_library',
+    payload: { id: 'lib-1' },
+  });
+
+  assert.deepEqual(
+    resolveGasActionFromRoute('PUT', '/api/admin/member-cards/usr-1', { templateId: 'executive-charcoal' }),
+    {
+      action: 'admin_update_card',
+      payload: { templateId: 'executive-charcoal', userId: 'usr-1' },
+    }
+  );
+
+  assert.equal(resolveGasActionFromRoute('GET', '/api/unknown/route'), null);
+});
+
+test('maskGasWebAppUrl conceals full Apps Script deployment ID', () => {
+  const masked = maskGasWebAppUrl(
+    'https://script.google.com/macros/s/AKfycbzLongSecretDeploymentId12345/exec'
+  );
+  assert.equal(masked, 'https://script.google.com/macros/s/AKfycb...2345/exec');
+  assert.equal(maskGasWebAppUrl(''), '');
+});
+
+test('forwardRequestToGas blocks non-GAS URLs against SSRF and unwraps GAS envelopes', async () => {
+  const blocked = await forwardRequestToGas({
+    gasUrl: 'https://internal.example.local/secret',
+    action: 'login',
+  });
+  assert.equal(blocked.status, 503);
+
+  const okRes = await forwardRequestToGas({
+    gasUrl: 'https://script.google.com/macros/s/AKfycb123/exec',
+    action: 'public_branding',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          status: 200,
+          data: { needsAdminSetup: false, passcodeRequired: false, settings: { appName: 'AUTOSMART' } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch,
+  });
+
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.body.backendMode, 'gas-proxy');
+  assert.equal(okRes.body.needsAdminSetup, false);
+
+  const errRes = await forwardRequestToGas({
+    gasUrl: 'https://script.google.com/macros/s/AKfycb123/exec',
+    action: 'login',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          status: 401,
+          error: 'ID Member / Username atau Password salah.',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch,
+  });
+
+  assert.equal(errRes.status, 401);
+  assert.equal(errRes.body.error, 'ID Member / Username atau Password salah.');
+});
+
+test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset and proxies when set', async () => {
+  const { default: handler } = await import('../../api/[...route]');
+  const { EventEmitter } = await import('node:events');
+
+  const createMockReqRes = (method: string, url: string, bodyObj?: unknown, headers: Record<string, string> = {}) => {
+    const req = new EventEmitter() as InstanceType<typeof EventEmitter> & {
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body?: unknown;
+    };
+    req.method = method;
+    req.url = url;
+    req.headers = headers;
+    req.body = bodyObj;
+
+    let responseBody = '';
+    const responseHeaders: Record<string, string> = {};
+    const res = {
+      statusCode: 200,
+      setHeader(name: string, val: string) {
+        responseHeaders[name.toLowerCase()] = val;
+      },
+      end(chunk?: string) {
+        if (chunk) responseBody += chunk;
+      },
+    };
+    return {
+      req,
+      res,
+      getResult: () => ({
+        status: res.statusCode,
+        headers: responseHeaders,
+        json: responseBody ? JSON.parse(responseBody) : null,
+      }),
+    };
+  };
+
+  const prevGas = process.env.GAS_WEB_APP_URL;
+  const prevViteGas = process.env.VITE_GAS_WEB_APP_URL;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GAS_WEB_APP_URL;
+    delete process.env.VITE_GAS_WEB_APP_URL;
+
+    // 1. Health check without GAS_WEB_APP_URL
+    const healthCall = createMockReqRes('GET', '/api/health');
+    await handler(healthCall.req as never, healthCall.res as never);
+    const healthResult = healthCall.getResult();
+    assert.equal(healthResult.status, 200);
+    assert.equal(healthResult.json.gasConfigured, false);
+
+    // 2. Login without GAS_WEB_APP_URL returns clean 503 JSON
+    const unconfiguredLogin = createMockReqRes('POST', '/api/auth/login', {
+      identifier: 'muhammad',
+      password: 'secret',
+      portal: 'admin',
+    });
+    await handler(unconfiguredLogin.req as never, unconfiguredLogin.res as never);
+    const unconfiguredResult = unconfiguredLogin.getResult();
+    assert.equal(unconfiguredResult.status, 503);
+    assert.equal(
+      unconfiguredResult.json.error,
+      'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.'
+    );
+
+    // 3. Login WITH GAS_WEB_APP_URL forwards to GAS and returns Admin session
+    process.env.GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbTestDeploy/exec';
+    let capturedBody: Record<string, unknown> | null = null;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 200,
+          data: {
+            token: 'gas-token-123',
+            user: { uid: 'usr-1', username: 'muhammad', role: 'admin', fullName: 'Muhammad' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const configuredLogin = createMockReqRes('POST', '/api/auth/login', {
+      identifier: 'Muhammad',
+      password: 'secret-password',
+      portal: 'admin',
+    });
+    await handler(configuredLogin.req as never, configuredLogin.res as never);
+    const configuredResult = configuredLogin.getResult();
+    assert.equal(configuredResult.status, 200);
+    assert.equal(configuredResult.json.token, 'gas-token-123');
+    assert.equal(configuredResult.json.user.role, 'admin');
+    assert.deepEqual(capturedBody, {
+      action: 'login',
+      token: '',
+      payload: {
+        identifier: 'Muhammad',
+        password: 'secret-password',
+        portal: 'admin',
+      },
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevGas === undefined) delete process.env.GAS_WEB_APP_URL;
+    else process.env.GAS_WEB_APP_URL = prevGas;
+    if (prevViteGas === undefined) delete process.env.VITE_GAS_WEB_APP_URL;
+    else process.env.VITE_GAS_WEB_APP_URL = prevViteGas;
+  }
+});

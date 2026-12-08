@@ -17,21 +17,29 @@ import {
   getOrCreateSessionSecret,
   getRecentActivities,
   getSettings,
+  getStoredGasWebAppUrl,
   logActivity,
   mapCategoryRow,
   mapLibraryRow,
   sanitizeUser,
+  setStoredGasWebAppUrl,
   uploadsDir,
   type DbUserRow,
 } from './server/db.ts';
 import type { AdminStats, MemberStatus, UserProfile } from './src/types.ts';
 import {
   addMonthsToIsoDate,
+  isValidGasWebAppUrl,
   isValidHttpUrl,
   normalizeMemberId,
   normalizeUsername,
   OFFICIAL_LOGO_PATH,
 } from './src/utils/domain.ts';
+import {
+  forwardRequestToGas,
+  maskGasWebAppUrl,
+  resolveGasActionFromRoute,
+} from './src/utils/gasRoutes.ts';
 
 interface AuthedRequest extends Request {
   authUser?: UserProfile;
@@ -147,9 +155,174 @@ function syncEnvDefaultAdmin(): void {
 
 syncEnvDefaultAdmin();
 
-// Health & Public Branding
+function getActiveServerGasConfig(): {
+  url: string;
+  source: 'env' | 'server-db' | 'none';
+} {
+  const envUrl = (process.env.GAS_WEB_APP_URL || process.env.VITE_GAS_WEB_APP_URL || '').trim();
+  if (envUrl && isValidGasWebAppUrl(envUrl)) {
+    return { url: envUrl, source: 'env' };
+  }
+  const dbUrl = getStoredGasWebAppUrl();
+  if (dbUrl && isValidGasWebAppUrl(dbUrl)) {
+    return { url: dbUrl, source: 'server-db' };
+  }
+  return { url: '', source: 'none' };
+}
+
+async function requireLocalOrGasAdmin(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sesi tidak valid. Silakan login kembali.' });
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  const activeGas = getActiveServerGasConfig();
+
+  if (activeGas.url) {
+    const meRes = await forwardRequestToGas({ gasUrl: activeGas.url, action: 'me', token });
+    if (meRes.status !== 200) {
+      res.status(meRes.status).json(meRes.body);
+      return;
+    }
+    const gasUser = meRes.body.user as UserProfile | undefined;
+    if (!gasUser || gasUser.role !== 'admin') {
+      res.status(403).json({ error: 'Akses ditolak. Hanya Admin yang diizinkan.' });
+      return;
+    }
+    req.authUser = gasUser;
+    next();
+    return;
+  }
+
+  requireAdmin(req, res, next);
+}
+
+// Health & Server GAS Configuration
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok' });
+  const activeGas = getActiveServerGasConfig();
+  res.json({
+    status: 'ok',
+    runtime: 'node',
+    gasConfigured: Boolean(activeGas.url),
+    gasSource: activeGas.source,
+  });
+});
+
+app.get('/api/admin/gas-config', requireLocalOrGasAdmin, (_req: AuthedRequest, res: Response) => {
+  const activeGas = getActiveServerGasConfig();
+  res.json({
+    configured: Boolean(activeGas.url),
+    mode: activeGas.source,
+    source:
+      activeGas.source === 'env'
+        ? 'server-env'
+        : activeGas.source === 'server-db'
+        ? 'server-db'
+        : 'none',
+    maskedUrl: maskGasWebAppUrl(activeGas.url),
+  });
+});
+
+app.put('/api/admin/gas-config', requireLocalOrGasAdmin, (req: AuthedRequest, res: Response) => {
+  const activeGas = getActiveServerGasConfig();
+  if (activeGas.source === 'env') {
+    res.status(400).json({
+      error: 'URL GAS dikunci oleh Environment Variable server (GAS_WEB_APP_URL).',
+    });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawUrl = typeof body.gasUrl === 'string' ? body.gasUrl.trim() : '';
+  if (!isValidGasWebAppUrl(rawUrl)) {
+    res.status(400).json({
+      error:
+        'URL Web App Google Apps Script tidak valid. Gunakan URL HTTPS resmi dari script.google.com.',
+    });
+    return;
+  }
+  setStoredGasWebAppUrl(rawUrl);
+  res.json({
+    configured: true,
+    mode: 'server-db',
+    source: 'server-db',
+    maskedUrl: maskGasWebAppUrl(rawUrl),
+  });
+});
+
+app.delete('/api/admin/gas-config', requireLocalOrGasAdmin, (_req: AuthedRequest, res: Response) => {
+  const activeGas = getActiveServerGasConfig();
+  if (activeGas.source === 'env') {
+    res.status(400).json({
+      error: 'URL GAS berasal dari Environment Variable server dan tidak dapat dihapus dari UI.',
+    });
+    return;
+  }
+  setStoredGasWebAppUrl('');
+  res.json({
+    configured: false,
+    mode: 'none',
+    source: 'none',
+    maskedUrl: '',
+  });
+});
+
+app.post('/api/admin/gas-test', requireLocalOrGasAdmin, async (req: AuthedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const targetUrl = typeof body.gasUrl === 'string' ? body.gasUrl.trim() : '';
+  if (!isValidGasWebAppUrl(targetUrl)) {
+    res.status(400).json({
+      error:
+        'Masukkan URL Web App Google Apps Script yang valid (https://script.google.com/macros/s/.../exec).',
+    });
+    return;
+  }
+  const header = req.headers.authorization;
+  const token =
+    typeof header === 'string' && header.startsWith('Bearer ')
+      ? header.slice('Bearer '.length).trim()
+      : '';
+  const testResult = await forwardRequestToGas({
+    gasUrl: targetUrl,
+    action: 'test_connection',
+    token,
+  });
+  res.status(testResult.status).json(testResult.body);
+});
+
+// Automatic proxy to Google Apps Script when GAS_WEB_APP_URL is active on server
+app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+  const activeGas = getActiveServerGasConfig();
+  if (!activeGas.url) {
+    next();
+    return;
+  }
+  const pathname = (req.originalUrl || req.url || '').split('?')[0];
+  const resolved = resolveGasActionFromRoute(
+    req.method,
+    pathname,
+    (req.body ?? {}) as Record<string, unknown>
+  );
+  if (!resolved) {
+    next();
+    return;
+  }
+  const header = req.headers.authorization;
+  const token =
+    typeof header === 'string' && header.startsWith('Bearer ')
+      ? header.slice('Bearer '.length).trim()
+      : '';
+  const upstream = await forwardRequestToGas({
+    gasUrl: activeGas.url,
+    action: resolved.action,
+    token,
+    payload: resolved.payload,
+  });
+  res.status(upstream.status).json(upstream.body);
 });
 
 app.get('/api/public/branding', (_req: Request, res: Response) => {
@@ -159,6 +332,7 @@ app.get('/api/public/branding', (_req: Request, res: Response) => {
     settings,
     needsAdminSetup: isAdminSetupNeeded(),
     passcodeRequired,
+    backendMode: 'local',
   });
 });
 

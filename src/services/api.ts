@@ -10,10 +10,13 @@ import type {
 } from '../types';
 import { isValidGasWebAppUrl } from '../utils/domain';
 
+export type BackendMode = 'local' | 'gas-proxy' | 'gas-direct';
+
 const GAS_URL_STORAGE_KEY = 'autosmart_gas_url';
 
 let memoryToken: string | null = null;
 let unauthorizedCallback: (() => void) | null = null;
+let detectedServerBackendMode: 'local' | 'gas-proxy' | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
@@ -67,8 +70,14 @@ export function setGasWebAppUrl(rawUrl: string): void {
   window.localStorage.setItem(GAS_URL_STORAGE_KEY, trimmed);
 }
 
+export function getActiveBackendMode(): BackendMode {
+  if (getGasWebAppUrl()) return 'gas-direct';
+  if (detectedServerBackendMode === 'gas-proxy') return 'gas-proxy';
+  return 'local';
+}
+
 export function isGasModeActive(): boolean {
-  return Boolean(getGasWebAppUrl());
+  return getActiveBackendMode() !== 'local';
 }
 
 export interface GasTestResult {
@@ -195,6 +204,7 @@ export interface BrandingResponse {
   settings: AppSettings;
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
+  backendMode?: 'local' | 'gas-proxy';
 }
 
 export interface AuthResponse {
@@ -202,11 +212,23 @@ export interface AuthResponse {
   user: UserProfile;
 }
 
+export interface ServerGasConfigResponse {
+  configured: boolean;
+  mode: 'env' | 'server-db' | 'none';
+  source: 'vercel-env' | 'server-env' | 'server-db' | 'none';
+  maskedUrl: string;
+}
+
 export const api = {
-  getPublicBranding: () =>
-    request<BrandingResponse>('/api/public/branding', {
+  getPublicBranding: async () => {
+    const res = await request<BrandingResponse>('/api/public/branding', {
       gasAction: 'public_branding',
-    }),
+    });
+    if (res.backendMode === 'gas-proxy' || res.backendMode === 'local') {
+      detectedServerBackendMode = res.backendMode;
+    }
+    return res;
+  },
 
   bootstrapAdmin: (payload: {
     fullName: string;
@@ -431,5 +453,24 @@ export const api = {
       body: JSON.stringify(payload),
       gasAction: 'admin_update_settings',
       gasPayload: payload,
+    }),
+
+  getAdminGasConfig: () => request<ServerGasConfigResponse>('/api/admin/gas-config'),
+
+  saveAdminGasConfig: (gasUrl: string) =>
+    request<ServerGasConfigResponse>('/api/admin/gas-config', {
+      method: 'PUT',
+      body: JSON.stringify({ gasUrl }),
+    }),
+
+  clearAdminGasConfig: () =>
+    request<ServerGasConfigResponse>('/api/admin/gas-config', {
+      method: 'DELETE',
+    }),
+
+  testServerGasConnection: (gasUrl: string) =>
+    request<GasTestResult>('/api/admin/gas-test', {
+      method: 'POST',
+      body: JSON.stringify({ gasUrl }),
     }),
 };
