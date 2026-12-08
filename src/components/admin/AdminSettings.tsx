@@ -217,6 +217,20 @@ export function AdminSettings({
     }
   };
 
+  const copyGasUrlForVercel = async () => {
+    const val = gasUrlInput.trim();
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast(
+        'URL Disalin untuk Vercel',
+        'Tempel ke Vercel → Settings → Environment Variables → GAS_WEB_APP_URL lalu Redeploy.'
+      );
+    } catch {
+      showToast('Gagal menyalin', 'Salin URL dari kolom input di bawah secara manual.', 'error');
+    }
+  };
+
   const downloadScript = (filename: 'setup.gs' | 'code.gs', content: string) => {
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -551,6 +565,27 @@ export function AdminSettings({
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                   Server Proxy GAS aktif ({serverGasConfig.source === 'vercel-env' ? 'Vercel Env' : serverGasConfig.source === 'server-env' ? 'Server Env' : 'Database Server'}):{' '}
                   <span className="font-mono-tabular break-all">{serverGasConfig.maskedUrl}</span>
+                </div>
+              )}
+
+              {activeBackendMode === 'gas-direct' && !envGasUrl && !serverGasConfig?.configured && (
+                <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  <p className="font-bold">
+                    Koneksi Baru Tersimpan di Perangkat Ini (Belum Sinkron ke PC / Perangkat Lain)
+                  </p>
+                  <p className="leading-relaxed">
+                    Saat ini URL Web App hanya tersimpan di browser perangkat ini sehingga PC/laptop lain tidak otomatis terhubung. Agar HP &amp; PC langsung sinkron di Vercel, pasang URL berikut ke <strong>Vercel → Settings → Environment Variables → <code className="font-mono-tabular">GAS_WEB_APP_URL</code></strong> lalu klik <strong>Redeploy</strong>.
+                  </p>
+                  {gasUrlInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={copyGasUrlForVercel}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Salin Nilai GAS_WEB_APP_URL
+                    </button>
+                  )}
                 </div>
               )}
 

@@ -5,9 +5,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createServer as createViteServer } from 'vite';
 import {
   hashPassword,
+  signPortalGateToken,
   signSessionToken,
   timingSafeMatch,
   verifyPassword,
+  verifyPortalGateToken,
   verifySessionToken,
 } from './server/auth.ts';
 import {
@@ -17,11 +19,13 @@ import {
   getOrCreateSessionSecret,
   getRecentActivities,
   getSettings,
+  getStoredAdminPortalPasscodeHash,
   getStoredGasWebAppUrl,
   logActivity,
   mapCategoryRow,
   mapLibraryRow,
   sanitizeUser,
+  setStoredAdminPortalPasscodeHash,
   setStoredGasWebAppUrl,
   uploadsDir,
   type DbUserRow,
@@ -199,17 +203,52 @@ async function requireLocalOrGasAdmin(
     return;
   }
 
-  requireAdmin(req, res, next);
+  // Try local SQLite session first
+  const localPayload = verifySessionToken(token, SESSION_SECRET);
+  if (localPayload) {
+    const userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(localPayload.uid) as
+      | DbUserRow
+      | undefined;
+    if (userRow && userRow.status === 'Active' && userRow.role === 'admin') {
+      req.authUser = sanitizeUser(userRow);
+      next();
+      return;
+    }
+  }
+
+  // If Admin is currently authenticated via gas-direct (browser localStorage), verify token against candidate GAS URL
+  const candidateGasUrl =
+    typeof (req.body as Record<string, unknown> | undefined)?.gasUrl === 'string'
+      ? String((req.body as Record<string, unknown>).gasUrl).trim()
+      : '';
+  if (candidateGasUrl && isValidGasWebAppUrl(candidateGasUrl)) {
+    const meRes = await forwardRequestToGas({ gasUrl: candidateGasUrl, action: 'me', token });
+    if (meRes.status === 200) {
+      const gasUser = meRes.body.user as UserProfile | undefined;
+      if (gasUser && gasUser.role === 'admin') {
+        req.authUser = gasUser;
+        next();
+        return;
+      }
+      res.status(403).json({ error: 'Akses ditolak. Hanya Admin yang diizinkan.' });
+      return;
+    }
+  }
+
+  res.status(401).json({ error: 'Sesi telah berakhir. Silakan login kembali.' });
 }
 
 // Health & Server GAS Configuration
 app.get('/api/health', (_req: Request, res: Response) => {
   const activeGas = getActiveServerGasConfig();
+  const gate = getPortalPasscodeConfig();
   res.json({
     status: 'ok',
     runtime: 'node',
     gasConfigured: Boolean(activeGas.url),
     gasSource: activeGas.source,
+    adminPortalPasscodeRequired: gate.required,
+    canClaimPortalPasscode: gate.canClaim,
   });
 });
 
@@ -294,14 +333,155 @@ app.post('/api/admin/gas-test', requireLocalOrGasAdmin, async (req: AuthedReques
   res.status(testResult.status).json(testResult.body);
 });
 
+function getPortalPasscodeConfig():
+  | { required: true; canClaim: false; mode: 'env'; envPasscode: string }
+  | { required: true; canClaim: false; mode: 'db'; hash: string }
+  | { required: false; canClaim: true; mode: 'unclaimed' } {
+  const envPasscode = process.env.ADMIN_PORTAL_PASSCODE?.trim() ?? '';
+  if (envPasscode) {
+    return { required: true, canClaim: false, mode: 'env', envPasscode };
+  }
+  const dbHash = getStoredAdminPortalPasscodeHash();
+  if (dbHash) {
+    return { required: true, canClaim: false, mode: 'db', hash: dbHash };
+  }
+  return { required: false, canClaim: true, mode: 'unclaimed' };
+}
+
+function hasValidPortalGateHeader(req: Request): boolean {
+  const raw = req.headers['x-portal-token'];
+  const portalToken = typeof raw === 'string' ? raw.trim() : '';
+  return Boolean(portalToken && verifyPortalGateToken(portalToken, SESSION_SECRET));
+}
+
+app.post('/api/admin/portal-unlock', (req: Request, res: Response) => {
+  const gate = getPortalPasscodeConfig();
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+
+  if (gate.mode === 'unclaimed') {
+    res.status(400).json({ error: 'Password akses Portal Admin belum diatur.' });
+    return;
+  }
+
+  const matched =
+    gate.mode === 'env'
+      ? timingSafeMatch(passcode, gate.envPasscode)
+      : verifyPassword(passcode, gate.hash);
+
+  if (!matched) {
+    res.status(401).json({ error: 'Password akses Portal Admin salah.' });
+    return;
+  }
+
+  res.json({
+    unlocked: true,
+    portalToken: signPortalGateToken(SESSION_SECRET),
+  });
+});
+
+app.post('/api/admin/portal-claim', (req: Request, res: Response) => {
+  const gate = getPortalPasscodeConfig();
+  if (gate.mode !== 'unclaimed') {
+    res.status(409).json({ error: 'Password akses Portal Admin sudah dikonfigurasi.' });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+  if (passcode.length < 4 || passcode.length > 64) {
+    res.status(400).json({ error: 'Password akses Portal Admin minimal 4 karakter.' });
+    return;
+  }
+  setStoredAdminPortalPasscodeHash(hashPassword(passcode));
+  res.status(201).json({
+    unlocked: true,
+    portalToken: signPortalGateToken(SESSION_SECRET),
+  });
+});
+
+app.post('/api/admin/portal-gas-test', async (req: Request, res: Response) => {
+  const gate = getPortalPasscodeConfig();
+  if (gate.required && !hasValidPortalGateHeader(req)) {
+    res.status(401).json({ error: 'Buka kunci Portal Admin terlebih dahulu.' });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const targetUrl = typeof body.gasUrl === 'string' ? body.gasUrl.trim() : '';
+  if (!isValidGasWebAppUrl(targetUrl)) {
+    res.status(400).json({
+      error:
+        'Masukkan URL Web App Google Apps Script yang valid (https://script.google.com/macros/s/.../exec).',
+    });
+    return;
+  }
+  const testResult = await forwardRequestToGas({
+    gasUrl: targetUrl,
+    action: 'test_connection',
+  });
+  res.status(testResult.status).json(testResult.body);
+});
+
+app.post('/api/admin/portal-gas-url', (req: Request, res: Response) => {
+  const gate = getPortalPasscodeConfig();
+  if (gate.required && !hasValidPortalGateHeader(req)) {
+    res.status(401).json({ error: 'Buka kunci Portal Admin terlebih dahulu.' });
+    return;
+  }
+  const activeGas = getActiveServerGasConfig();
+  if (activeGas.source === 'env') {
+    res.status(400).json({
+      error: 'URL server dikunci oleh Environment Variable GAS_WEB_APP_URL.',
+    });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawUrl = typeof body.gasUrl === 'string' ? body.gasUrl.trim() : '';
+  if (!rawUrl) {
+    setStoredGasWebAppUrl('');
+    res.json({
+      configured: false,
+      mode: 'none',
+      source: 'none',
+      maskedUrl: '',
+    });
+    return;
+  }
+  if (!isValidGasWebAppUrl(rawUrl)) {
+    res.status(400).json({
+      error:
+        'URL Web App Google Apps Script tidak valid. Gunakan URL HTTPS resmi dari script.google.com.',
+    });
+    return;
+  }
+  setStoredGasWebAppUrl(rawUrl);
+  res.json({
+    configured: true,
+    mode: 'server-db',
+    source: 'server-db',
+    maskedUrl: maskGasWebAppUrl(rawUrl),
+  });
+});
+
 // Automatic proxy to Google Apps Script when GAS_WEB_APP_URL is active on server
 app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+  const pathname = (req.originalUrl || req.url || '').split('?')[0];
+  if (
+    req.method === 'POST' &&
+    pathname === '/api/auth/login' &&
+    (req.body as Record<string, unknown> | undefined)?.portal === 'admin'
+  ) {
+    const gate = getPortalPasscodeConfig();
+    if (gate.required && !hasValidPortalGateHeader(req)) {
+      res.status(403).json({ error: 'Verifikasi password akses Portal Admin terlebih dahulu.' });
+      return;
+    }
+  }
+
   const activeGas = getActiveServerGasConfig();
   if (!activeGas.url) {
     next();
     return;
   }
-  const pathname = (req.originalUrl || req.url || '').split('?')[0];
   const resolved = resolveGasActionFromRoute(
     req.method,
     pathname,
@@ -322,16 +502,28 @@ app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
     token,
     payload: resolved.payload,
   });
+  if (resolved.action === 'public_branding' && upstream.status === 200) {
+    const gate = getPortalPasscodeConfig();
+    res.status(200).json({
+      ...upstream.body,
+      adminPortalPasscodeRequired: gate.required,
+      canClaimPortalPasscode: gate.canClaim,
+    });
+    return;
+  }
   res.status(upstream.status).json(upstream.body);
 });
 
 app.get('/api/public/branding', (_req: Request, res: Response) => {
   const settings = getSettings();
   const passcodeRequired = Boolean(process.env.ADMIN_SETUP_PASSCODE?.trim());
+  const gate = getPortalPasscodeConfig();
   res.json({
     settings,
     needsAdminSetup: isAdminSetupNeeded(),
     passcodeRequired,
+    adminPortalPasscodeRequired: gate.required,
+    canClaimPortalPasscode: gate.canClaim,
     backendMode: 'local',
   });
 });

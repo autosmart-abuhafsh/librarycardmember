@@ -1,7 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import type { AppSettings, UserProfile } from './types';
-import { api, setAuthToken, setOnUnauthorized } from './services/api';
+import {
+  api,
+  getActiveBackendMode,
+  getGasWebAppUrl,
+  setAuthToken,
+  setOnUnauthorized,
+  setPortalGateToken,
+} from './services/api';
 import { isAdminPortalPath, OFFICIAL_LOGO_PATH } from './utils/domain';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AdminLayout } from './components/AdminLayout';
@@ -35,6 +42,12 @@ function AppShell() {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
+  const [adminPortalPasscodeRequired, setAdminPortalPasscodeRequired] = useState(false);
+  const [canClaimPortalPasscode, setCanClaimPortalPasscode] = useState(false);
+  const [portalUnlocked, setPortalUnlocked] = useState(false);
+  const [serverBackendMode, setServerBackendMode] = useState<
+    'local' | 'gas-proxy' | 'unconfigured' | null
+  >(null);
   const [loginPortal, setLoginPortal] = useState<LoginPortalMode>(() =>
     typeof window !== 'undefined' && isAdminPortalPath(window.location.pathname, window.location.search)
       ? 'admin'
@@ -45,9 +58,14 @@ function AppShell() {
   const loadBranding = useCallback(async () => {
     try {
       const res = await api.getPublicBranding();
-      setSettings(res.settings);
+      if (res.settings) {
+        setSettings(res.settings);
+      }
       setNeedsAdminSetup(res.needsAdminSetup);
       setPasscodeRequired(res.passcodeRequired);
+      setAdminPortalPasscodeRequired(Boolean(res.adminPortalPasscodeRequired));
+      setCanClaimPortalPasscode(Boolean(res.canClaimPortalPasscode));
+      setServerBackendMode(res.backendMode ?? null);
     } catch {
       // Keep safe defaults if server is unavailable
     } finally {
@@ -90,11 +108,20 @@ function AppShell() {
     setCurrentUser(user);
     setNeedsAdminSetup(false);
     setSplashMode('portal');
+
+    const localGasUrl = getGasWebAppUrl();
+    if (user.role === 'admin' && localGasUrl && getActiveBackendMode() === 'gas-direct') {
+      api.saveAdminGasConfig(localGasUrl).catch(() => {
+        // Ignore on static/Vercel hosts where GAS_WEB_APP_URL is managed via Env Vars
+      });
+    }
   };
 
   const handleLogout = () => {
     const wasAdmin = currentUser?.role === 'admin';
     setAuthToken(null);
+    setPortalGateToken(null);
+    setPortalUnlocked(false);
     setCurrentUser(null);
     setSplashMode(null);
     if (wasAdmin) {
@@ -143,6 +170,15 @@ function AppShell() {
               portalMode={loginPortal}
               needsAdminSetup={needsAdminSetup}
               passcodeRequired={passcodeRequired}
+              adminPortalPasscodeRequired={adminPortalPasscodeRequired}
+              canClaimPortalPasscode={canClaimPortalPasscode}
+              portalUnlocked={portalUnlocked}
+              serverBackendMode={serverBackendMode}
+              onPortalUnlocked={() => {
+                setPortalUnlocked(true);
+                loadBranding();
+              }}
+              onGasEndpointUpdated={() => loadBranding()}
               onSwitchPortal={handleSwitchPortal}
               onAuthSuccess={handleAuthSuccess}
             />

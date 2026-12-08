@@ -278,6 +278,58 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function getPortalGateSecret(passcode: string): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  return crypto.createHash('sha256').update(`portal-gate:${passcode}`).digest('hex');
+}
+
+function signPortalGateToken(passcode: string): string {
+  const payload = {
+    purpose: 'portal-gate',
+    exp: Math.floor(Date.now() / 1000) + 60 * 60,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPortalGateSecret(passcode))
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyPortalGateToken(token: string, passcode: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', getPortalGateSecret(passcode))
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeEqualStr(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      purpose?: string;
+      exp?: number;
+    };
+    return (
+      parsed.purpose === 'portal-gate' &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp >= Math.floor(Date.now() / 1000)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasValidPortalGateHeader(req: VercelLikeRequest, envPasscode: string): boolean {
+  if (!envPasscode) return true;
+  const raw = req.headers['x-portal-token'];
+  const portalToken = typeof raw === 'string' ? raw.trim() : '';
+  return Boolean(portalToken && verifyPortalGateToken(portalToken, envPasscode));
+}
+
 function getEnvAdminCredentials(): { username: string; password: string; secret: string } | null {
   const username = (process.env.ADMIN_DEFAULT_USERNAME || '').trim().toLowerCase();
   const password = process.env.ADMIN_DEFAULT_PASSWORD || '';
@@ -430,12 +482,15 @@ export default async function handler(
     ''
   ).trim();
   const hasValidGasUrl = isValidGasWebAppUrl(configuredGasUrl);
+  const envPortalPasscode = (process.env.ADMIN_PORTAL_PASSCODE || '').trim();
+  const portalPasscodeRequired = Boolean(envPortalPasscode);
 
   if (method === 'GET' && pathname === '/api/health') {
     sendJson(res, 200, {
       status: 'ok',
       runtime: 'vercel',
       gasConfigured: hasValidGasUrl,
+      adminPortalPasscodeRequired: portalPasscodeRequired,
     });
     return;
   }
@@ -452,10 +507,84 @@ export default async function handler(
     }
   }
 
+  if (method === 'POST' && pathname === '/api/admin/portal-unlock') {
+    if (!envPortalPasscode) {
+      sendJson(res, 400, { error: 'Password akses Portal Admin belum diatur di server.' });
+      return;
+    }
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    if (!timingSafeEqualStr(passcode, envPortalPasscode)) {
+      sendJson(res, 401, { error: 'Password akses Portal Admin salah.' });
+      return;
+    }
+    sendJson(res, 200, {
+      unlocked: true,
+      portalToken: signPortalGateToken(envPortalPasscode),
+    });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/portal-gas-test') {
+    if (portalPasscodeRequired && !hasValidPortalGateHeader(req, envPortalPasscode)) {
+      sendJson(res, 401, { error: 'Buka kunci Portal Admin terlebih dahulu.' });
+      return;
+    }
+    const targetUrl = typeof body.gasUrl === 'string' ? body.gasUrl.trim() : '';
+    if (!isValidGasWebAppUrl(targetUrl)) {
+      sendJson(res, 400, {
+        error:
+          'Masukkan URL Web App Google Apps Script yang valid (https://script.google.com/macros/s/.../exec).',
+      });
+      return;
+    }
+    const testResult = await forwardRequestToGas({
+      gasUrl: targetUrl,
+      action: 'test_connection',
+    });
+    sendJson(res, testResult.status, testResult.body);
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/portal-gas-url') {
+    if (portalPasscodeRequired && !hasValidPortalGateHeader(req, envPortalPasscode)) {
+      sendJson(res, 401, { error: 'Buka kunci Portal Admin terlebih dahulu.' });
+      return;
+    }
+    sendJson(res, 200, {
+      configured: hasValidGasUrl,
+      mode: hasValidGasUrl ? 'env' : 'browser-only',
+      source: hasValidGasUrl ? 'vercel-env' : 'browser-only',
+      maskedUrl: maskGasWebAppUrl(configuredGasUrl),
+    });
+    return;
+  }
+
+  if (
+    method === 'POST' &&
+    pathname === '/api/auth/login' &&
+    body.portal === 'admin' &&
+    portalPasscodeRequired &&
+    !hasValidPortalGateHeader(req, envPortalPasscode)
+  ) {
+    sendJson(res, 403, { error: 'Verifikasi password akses Portal Admin terlebih dahulu.' });
+    return;
+  }
+
   const token = getBearerToken(req);
 
-  // Fallback for env-configured default Admin before GAS_WEB_APP_URL is connected on Vercel
   if (!hasValidGasUrl) {
+    if (method === 'GET' && pathname === '/api/public/branding') {
+      sendJson(res, 200, {
+        settings: null,
+        needsAdminSetup: false,
+        passcodeRequired: false,
+        adminPortalPasscodeRequired: portalPasscodeRequired,
+        canClaimPortalPasscode: false,
+        backendMode: 'unconfigured',
+      });
+      return;
+    }
+
     const envAdmin = getEnvAdminCredentials();
     if (envAdmin && method === 'POST' && pathname === '/api/auth/login') {
       const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
@@ -568,5 +697,13 @@ export default async function handler(
     token,
     payload: resolved.payload,
   });
+  if (resolved.action === 'public_branding' && upstream.status === 200) {
+    sendJson(res, 200, {
+      ...upstream.body,
+      adminPortalPasscodeRequired: portalPasscodeRequired,
+      canClaimPortalPasscode: false,
+    });
+    return;
+  }
   sendJson(res, upstream.status, upstream.body);
 }

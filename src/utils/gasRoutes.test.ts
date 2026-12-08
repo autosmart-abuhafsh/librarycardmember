@@ -149,11 +149,13 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
 
   const prevGas = process.env.GAS_WEB_APP_URL;
   const prevViteGas = process.env.VITE_GAS_WEB_APP_URL;
+  const prevPortalPasscode = process.env.ADMIN_PORTAL_PASSCODE;
   const prevFetch = globalThis.fetch;
 
   try {
     delete process.env.GAS_WEB_APP_URL;
     delete process.env.VITE_GAS_WEB_APP_URL;
+    delete process.env.ADMIN_PORTAL_PASSCODE;
 
     // 1. Health check without GAS_WEB_APP_URL
     const healthCall = createMockReqRes('GET', '/api/health');
@@ -161,8 +163,16 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     const healthResult = healthCall.getResult();
     assert.equal(healthResult.status, 200);
     assert.equal(healthResult.json.gasConfigured, false);
+    assert.equal(healthResult.json.adminPortalPasscodeRequired, false);
 
-    // 2. Login without GAS_WEB_APP_URL returns clean 503 JSON
+    // 2. Public branding without GAS_WEB_APP_URL returns clean 200 unconfigured payload
+    const unconfiguredBranding = createMockReqRes('GET', '/api/public/branding');
+    await handler(unconfiguredBranding.req as never, unconfiguredBranding.res as never);
+    const unconfiguredBrandingResult = unconfiguredBranding.getResult();
+    assert.equal(unconfiguredBrandingResult.status, 200);
+    assert.equal(unconfiguredBrandingResult.json.backendMode, 'unconfigured');
+
+    // 3. Login without GAS_WEB_APP_URL returns clean 503 JSON
     const unconfiguredLogin = createMockReqRes('POST', '/api/auth/login', {
       identifier: 'muhammad',
       password: 'secret',
@@ -176,7 +186,7 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
       'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.'
     );
 
-    // 3. Login WITH GAS_WEB_APP_URL forwards to GAS and returns Admin session
+    // 4. Login WITH GAS_WEB_APP_URL forwards to GAS and returns Admin session
     process.env.GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbTestDeploy/exec';
     let capturedBody: Record<string, unknown> | null = null;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -213,11 +223,52 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
         portal: 'admin',
       },
     });
+
+    // 5. With ADMIN_PORTAL_PASSCODE set, admin login requires X-Portal-Token from portal-unlock
+    process.env.ADMIN_PORTAL_PASSCODE = 'test-passcode';
+
+    const lockedLogin = createMockReqRes('POST', '/api/auth/login', {
+      identifier: 'Muhammad',
+      password: 'secret-password',
+      portal: 'admin',
+    });
+    await handler(lockedLogin.req as never, lockedLogin.res as never);
+    assert.equal(lockedLogin.getResult().status, 403);
+
+    const badUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
+      passcode: 'wrong-passcode',
+    });
+    await handler(badUnlock.req as never, badUnlock.res as never);
+    assert.equal(badUnlock.getResult().status, 401);
+
+    const goodUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
+      passcode: 'test-passcode',
+    });
+    await handler(goodUnlock.req as never, goodUnlock.res as never);
+    const unlockResult = goodUnlock.getResult();
+    assert.equal(unlockResult.status, 200);
+    assert.equal(unlockResult.json.unlocked, true);
+    assert.ok(typeof unlockResult.json.portalToken === 'string' && unlockResult.json.portalToken.length > 10);
+
+    const unlockedLogin = createMockReqRes(
+      'POST',
+      '/api/auth/login',
+      {
+        identifier: 'Muhammad',
+        password: 'secret-password',
+        portal: 'admin',
+      },
+      { 'x-portal-token': String(unlockResult.json.portalToken) }
+    );
+    await handler(unlockedLogin.req as never, unlockedLogin.res as never);
+    assert.equal(unlockedLogin.getResult().status, 200);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevGas === undefined) delete process.env.GAS_WEB_APP_URL;
     else process.env.GAS_WEB_APP_URL = prevGas;
     if (prevViteGas === undefined) delete process.env.VITE_GAS_WEB_APP_URL;
     else process.env.VITE_GAS_WEB_APP_URL = prevViteGas;
+    if (prevPortalPasscode === undefined) delete process.env.ADMIN_PORTAL_PASSCODE;
+    else process.env.ADMIN_PORTAL_PASSCODE = prevPortalPasscode;
   }
 });

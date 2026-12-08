@@ -15,8 +15,9 @@ export type BackendMode = 'local' | 'gas-proxy' | 'gas-direct';
 const GAS_URL_STORAGE_KEY = 'autosmart_gas_url';
 
 let memoryToken: string | null = null;
+let portalGateToken: string | null = null;
 let unauthorizedCallback: (() => void) | null = null;
-let detectedServerBackendMode: 'local' | 'gas-proxy' | null = null;
+let detectedServerBackendMode: 'local' | 'gas-proxy' | 'unconfigured' | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
@@ -24,6 +25,14 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return memoryToken;
+}
+
+export function setPortalGateToken(token: string | null): void {
+  portalGateToken = token;
+}
+
+export function getPortalGateToken(): string | null {
+  return portalGateToken;
 }
 
 export function setOnUnauthorized(cb: (() => void) | null): void {
@@ -166,7 +175,11 @@ async function compressDataUrlForSheets(dataUrl: string): Promise<string> {
 
 async function request<T>(
   url: string,
-  options: RequestInit & { gasAction?: string; gasPayload?: Record<string, unknown> } = {}
+  options: RequestInit & {
+    gasAction?: string;
+    gasPayload?: Record<string, unknown>;
+    skipUnauthorizedLogout?: boolean;
+  } = {}
 ): Promise<T> {
   const gasUrl = getGasWebAppUrl();
   if (gasUrl && options.gasAction) {
@@ -180,6 +193,9 @@ async function request<T>(
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
+  if (portalGateToken) {
+    headers.set('X-Portal-Token', portalGateToken);
+  }
 
   const res = await fetch(url, { ...options, headers });
   const contentType = res.headers.get('content-type') || '';
@@ -191,7 +207,7 @@ async function request<T>(
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 
   if (!res.ok) {
-    if (res.status === 401 && memoryToken && unauthorizedCallback) {
+    if (res.status === 401 && !options.skipUnauthorizedLogout && memoryToken && unauthorizedCallback) {
       unauthorizedCallback();
     }
     const msg = typeof data.error === 'string' ? data.error : `Permintaan gagal (${res.status}).`;
@@ -201,10 +217,12 @@ async function request<T>(
 }
 
 export interface BrandingResponse {
-  settings: AppSettings;
+  settings: AppSettings | null;
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
-  backendMode?: 'local' | 'gas-proxy';
+  adminPortalPasscodeRequired?: boolean;
+  canClaimPortalPasscode?: boolean;
+  backendMode?: 'local' | 'gas-proxy' | 'unconfigured';
 }
 
 export interface AuthResponse {
@@ -221,14 +239,71 @@ export interface ServerGasConfigResponse {
 
 export const api = {
   getPublicBranding: async () => {
-    const res = await request<BrandingResponse>('/api/public/branding', {
-      gasAction: 'public_branding',
-    });
-    if (res.backendMode === 'gas-proxy' || res.backendMode === 'local') {
-      detectedServerBackendMode = res.backendMode;
+    const [brandingRes, healthMeta] = await Promise.all([
+      request<BrandingResponse>('/api/public/branding', {
+        gasAction: 'public_branding',
+      }),
+      getGasWebAppUrl()
+        ? fetch('/api/health')
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    if (
+      brandingRes.backendMode === 'gas-proxy' ||
+      brandingRes.backendMode === 'local' ||
+      brandingRes.backendMode === 'unconfigured'
+    ) {
+      detectedServerBackendMode = brandingRes.backendMode;
     }
-    return res;
+
+    if (healthMeta && typeof healthMeta === 'object') {
+      const hm = healthMeta as {
+        adminPortalPasscodeRequired?: boolean;
+        canClaimPortalPasscode?: boolean;
+      };
+      if (typeof hm.adminPortalPasscodeRequired === 'boolean') {
+        brandingRes.adminPortalPasscodeRequired = hm.adminPortalPasscodeRequired;
+      }
+      if (typeof hm.canClaimPortalPasscode === 'boolean') {
+        brandingRes.canClaimPortalPasscode = hm.canClaimPortalPasscode;
+      }
+    }
+
+    return brandingRes;
   },
+
+  unlockAdminPortal: (passcode: string) =>
+    request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-unlock', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+      skipUnauthorizedLogout: true,
+    }),
+
+  claimAdminPortalPasscode: (passcode: string) =>
+    request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-claim', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+      skipUnauthorizedLogout: true,
+    }),
+
+  testPortalGasUrl: (gasUrl: string) =>
+    request<GasTestResult>('/api/admin/portal-gas-test', {
+      method: 'POST',
+      body: JSON.stringify({ gasUrl }),
+      skipUnauthorizedLogout: true,
+    }),
+
+  savePortalGasUrl: (gasUrl: string) =>
+    request<{ configured: boolean; mode: string; source: string; maskedUrl: string }>(
+      '/api/admin/portal-gas-url',
+      {
+        method: 'POST',
+        body: JSON.stringify({ gasUrl }),
+        skipUnauthorizedLogout: true,
+      }
+    ),
 
   bootstrapAdmin: (payload: {
     fullName: string;
@@ -455,22 +530,28 @@ export const api = {
       gasPayload: payload,
     }),
 
-  getAdminGasConfig: () => request<ServerGasConfigResponse>('/api/admin/gas-config'),
+  getAdminGasConfig: () =>
+    request<ServerGasConfigResponse>('/api/admin/gas-config', {
+      skipUnauthorizedLogout: true,
+    }),
 
   saveAdminGasConfig: (gasUrl: string) =>
     request<ServerGasConfigResponse>('/api/admin/gas-config', {
       method: 'PUT',
       body: JSON.stringify({ gasUrl }),
+      skipUnauthorizedLogout: true,
     }),
 
   clearAdminGasConfig: () =>
     request<ServerGasConfigResponse>('/api/admin/gas-config', {
       method: 'DELETE',
+      skipUnauthorizedLogout: true,
     }),
 
   testServerGasConnection: (gasUrl: string) =>
     request<GasTestResult>('/api/admin/gas-test', {
       method: 'POST',
       body: JSON.stringify({ gasUrl }),
+      skipUnauthorizedLogout: true,
     }),
 };

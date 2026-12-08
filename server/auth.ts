@@ -55,11 +55,45 @@ export function verifySessionToken(token: string, secret: string): TokenPayload 
   if (!timingSafeMatch(sig, expectedSig)) return null;
 
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload & {
+      purpose?: string;
+    };
+    if (parsed.purpose && parsed.purpose !== 'session') return null;
     if (!parsed.uid || (parsed.role !== 'admin' && parsed.role !== 'member')) return null;
     if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) return null;
     return parsed;
   } catch {
     return null;
+  }
+}
+
+export function signPortalGateToken(secret: string, ttlSeconds = 60 * 60): string {
+  const fullPayload = {
+    purpose: 'portal-gate',
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyPortalGateToken(token: string, secret: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return false;
+
+  const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  if (!timingSafeMatch(sig, expectedSig)) return false;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      purpose?: string;
+      exp?: number;
+    };
+    if (parsed.purpose !== 'portal-gate') return false;
+    return typeof parsed.exp === 'number' && parsed.exp >= Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
   }
 }

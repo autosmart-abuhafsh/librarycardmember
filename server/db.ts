@@ -154,6 +154,24 @@ export function setStoredGasWebAppUrl(rawUrl: string): void {
   ).run('gas_web_app_url', trimmed);
 }
 
+export function getStoredAdminPortalPasscodeHash(): string {
+  const row = db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .get('admin_portal_passcode_hash') as { value: string } | undefined;
+  return row?.value ? row.value.trim() : '';
+}
+
+export function setStoredAdminPortalPasscodeHash(hash: string): void {
+  const trimmed = hash.trim();
+  if (!trimmed) {
+    db.prepare('DELETE FROM server_secrets WHERE key = ?').run('admin_portal_passcode_hash');
+    return;
+  }
+  db.prepare(
+    'INSERT INTO server_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run('admin_portal_passcode_hash', trimmed);
+}
+
 function seedInitialCatalogAndSettings(): void {
   const now = new Date().toISOString();
 

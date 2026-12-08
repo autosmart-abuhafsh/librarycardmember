@@ -1,15 +1,27 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
+  Loader2,
   Lock,
+  PlugZap,
   ShieldCheck,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 import type { AppSettings, UserProfile } from '../types';
-import { api } from '../services/api';
-import { OFFICIAL_LOGO_PATH } from '../utils/domain';
+import {
+  api,
+  getGasWebAppUrl,
+  setGasWebAppUrl,
+  setPortalGateToken,
+  testGasConnection,
+} from '../services/api';
+import { isValidGasWebAppUrl, OFFICIAL_LOGO_PATH } from '../utils/domain';
 import { ThemeToggleButton } from '../contexts/ThemeContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useToast } from './ToastContext';
@@ -21,6 +33,12 @@ export function LoginView({
   portalMode,
   needsAdminSetup,
   passcodeRequired,
+  adminPortalPasscodeRequired,
+  canClaimPortalPasscode,
+  portalUnlocked,
+  serverBackendMode,
+  onPortalUnlocked,
+  onGasEndpointUpdated,
   onSwitchPortal,
   onAuthSuccess,
 }: {
@@ -28,6 +46,12 @@ export function LoginView({
   portalMode: LoginPortalMode;
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
+  adminPortalPasscodeRequired: boolean;
+  canClaimPortalPasscode: boolean;
+  portalUnlocked: boolean;
+  serverBackendMode: 'local' | 'gas-proxy' | 'unconfigured' | null;
+  onPortalUnlocked: () => void;
+  onGasEndpointUpdated: () => void;
   onSwitchPortal: (mode: LoginPortalMode) => void;
   onAuthSuccess: (token: string, user: UserProfile) => void;
 }) {
@@ -38,6 +62,19 @@ export function LoginView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  // Portal Admin passcode gate state
+  const [portalPasscode, setPortalPasscode] = useState('');
+  const [showPortalPasscode, setShowPortalPasscode] = useState(false);
+  const [unlockingPortal, setUnlockingPortal] = useState(false);
+  const [portalGateError, setPortalGateError] = useState('');
+
+  // Admin-only /exec URL connector state (strictly hidden from Portal Member)
+  const [showExecPanel, setShowExecPanel] = useState(false);
+  const [execUrlInput, setExecUrlInput] = useState(() => getGasWebAppUrl());
+  const [savingExec, setSavingExec] = useState(false);
+  const [execError, setExecError] = useState('');
+  const [execInfo, setExecInfo] = useState('');
+
   // First-run Admin bootstrap state
   const [adminFullName, setAdminFullName] = useState('');
   const [adminUsername, setAdminUsername] = useState('');
@@ -46,10 +83,103 @@ export function LoginView({
   const [adminPasscode, setAdminPasscode] = useState('');
 
   const isAdminPortal = portalMode === 'admin';
+  const isPortalLocked =
+    isAdminPortal && !portalUnlocked && (adminPortalPasscodeRequired || canClaimPortalPasscode);
+  const needsPortalClaim = isPortalLocked && !adminPortalPasscodeRequired && canClaimPortalPasscode;
+  const activeBrowserGasUrl = getGasWebAppUrl();
+  const isGasConnected = Boolean(activeBrowserGasUrl) || serverBackendMode === 'gas-proxy';
+
+  useEffect(() => {
+    if (isAdminPortal && !isPortalLocked && serverBackendMode === 'unconfigured' && !activeBrowserGasUrl) {
+      setShowExecPanel(true);
+    }
+  }, [isAdminPortal, isPortalLocked, serverBackendMode, activeBrowserGasUrl]);
 
   const handlePortalSwitch = (nextMode: LoginPortalMode) => {
     setErrorMsg('');
+    setPortalGateError('');
+    setExecError('');
     onSwitchPortal(nextMode);
+  };
+
+  const handleUnlockPortal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPortalGateError('');
+    const trimmed = portalPasscode.trim();
+    if (!trimmed) {
+      setPortalGateError('Masukkan password akses Portal Admin.');
+      return;
+    }
+    setUnlockingPortal(true);
+    try {
+      const res = needsPortalClaim
+        ? await api.claimAdminPortalPasscode(trimmed)
+        : await api.unlockAdminPortal(trimmed);
+      setPortalGateToken(res.portalToken);
+      setPortalPasscode('');
+      onPortalUnlocked();
+    } catch (err) {
+      setPortalGateError(
+        err instanceof Error ? err.message : 'Password akses Portal Admin tidak sesuai.'
+      );
+    } finally {
+      setUnlockingPortal(false);
+    }
+  };
+
+  const handleConnectExecUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setExecError('');
+    setExecInfo('');
+    const trimmed = execUrlInput.trim();
+    if (!isValidGasWebAppUrl(trimmed)) {
+      setExecError(
+        'URL Web App Apps Script tidak valid. Gunakan format https://script.google.com/macros/s/.../exec'
+      );
+      return;
+    }
+    setSavingExec(true);
+    try {
+      let testResult;
+      try {
+        testResult = await api.testPortalGasUrl(trimmed);
+      } catch {
+        testResult = await testGasConnection(trimmed);
+      }
+
+      setGasWebAppUrl(trimmed);
+      try {
+        await api.savePortalGasUrl(trimmed);
+      } catch {
+        // Static/Vercel hosts rely on GAS_WEB_APP_URL env var; browser URL stays active here
+      }
+      setErrorMsg('');
+      setExecInfo(
+        `Terhubung ke "${testResult.spreadsheetName}". Silakan login dengan akun Admin Anda.`
+      );
+      showToast('URL /exec Terhubung', 'Portal Admin siap menerima login dari Apps Script.');
+      onGasEndpointUpdated();
+    } catch (err) {
+      setExecError(
+        err instanceof Error ? err.message : 'Gagal menghubungkan URL Web App Apps Script.'
+      );
+    } finally {
+      setSavingExec(false);
+    }
+  };
+
+  const handleClearBrowserExecUrl = async () => {
+    setExecError('');
+    setExecInfo('');
+    setGasWebAppUrl('');
+    setExecUrlInput('');
+    try {
+      await api.savePortalGasUrl('');
+    } catch {
+      // Ignore on static hosts
+    }
+    showToast('URL Browser Dihapus', 'Koneksi kembali mengikuti pengaturan server.');
+    onGasEndpointUpdated();
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -206,7 +336,95 @@ export function LoginView({
             </div>
           )}
 
-          {needsAdminSetup ? (
+          {isPortalLocked ? (
+            <form onSubmit={handleUnlockPortal} className="space-y-5">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#35373B] dark:text-white">
+                  {needsPortalClaim
+                    ? 'Atur Password Akses Portal Admin'
+                    : 'Verifikasi Akses Portal Admin'}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  {needsPortalClaim
+                    ? 'Buat kata sandi kunci untuk melindungi halaman Portal Admin sebelum digunakan.'
+                    : 'Masukkan password akses khusus untuk membuka Portal Admin dan pengaturan tautan server.'}
+                </p>
+              </div>
+
+              {portalGateError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-[#ED1F25]/30 bg-[#ED1F25]/5 px-3.5 py-2.5 text-xs font-medium text-[#ED1F25] dark:bg-red-950/40 dark:text-red-300"
+                >
+                  {portalGateError}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="portal-passcode"
+                  className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                >
+                  Password Akses Portal Admin
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5DB9EA]" />
+                  <input
+                    id="portal-passcode"
+                    type={showPortalPasscode ? 'text' : 'password'}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
+                    value={portalPasscode}
+                    onChange={(e) => setPortalPasscode(e.target.value)}
+                    placeholder="Masukkan password akses Portal Admin"
+                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPortalPasscode((prev) => !prev)}
+                    aria-label={showPortalPasscode ? 'Sembunyikan password' : 'Tampilkan password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                  >
+                    {showPortalPasscode ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={unlockingPortal}
+                className="w-full rounded-lg bg-[#ED1F25] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
+              >
+                {unlockingPortal
+                  ? 'Memeriksa...'
+                  : needsPortalClaim
+                    ? 'Simpan & Buka Portal Admin'
+                    : 'Buka Portal Admin'}
+              </button>
+
+              <div className="flex items-start gap-2.5 rounded-xl border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-3.5 text-xs text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#5DB9EA]" />
+                <span>
+                  Akses Portal Admin dilindungi kata sandi khusus. Kembali ke{' '}
+                  <button
+                    type="button"
+                    onClick={() => handlePortalSwitch('member')}
+                    className="font-semibold text-[#5DB9EA] hover:underline"
+                  >
+                    Portal Login Member
+                  </button>
+                  .
+                </span>
+              </div>
+            </form>
+          ) : needsAdminSetup ? (
             <form onSubmit={handleAdminSetup} className="space-y-4">
               <div className="rounded-xl border border-[#5DB9EA]/30 bg-[#EAF6FD]/70 p-3.5 dark:border-[#5DB9EA]/30 dark:bg-sky-950/40">
                 <div className="flex items-start gap-2.5">
@@ -259,6 +477,9 @@ export function LoginView({
                 <input
                   id="setup-username"
                   type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   value={adminUsername}
                   onChange={(e) => setAdminUsername(e.target.value)}
@@ -295,6 +516,9 @@ export function LoginView({
                   <input
                     id="setup-password"
                     type={showPassword ? 'text' : 'password'}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
@@ -341,132 +565,225 @@ export function LoginView({
               </button>
             </form>
           ) : (
-            <form onSubmit={handleLogin} className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold text-[#35373B] dark:text-white">
-                  {isAdminPortal ? 'Masuk ke Konsol Admin' : 'Masuk ke Akun Anda'}
-                </h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {isAdminPortal
-                    ? 'Hanya Administrator resmi Autosmart yang dapat masuk melalui portal ini.'
-                    : 'Gunakan ID Member atau Username resmi yang diberikan Admin.'}
-                </p>
-              </div>
-
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-[#ED1F25]/30 bg-[#ED1F25]/5 px-3.5 py-2.5 text-xs font-medium text-[#ED1F25] dark:bg-red-950/40 dark:text-red-300"
-                >
-                  {errorMsg}
+            <div className="space-y-5">
+              <form onSubmit={handleLogin} className="space-y-5">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#35373B] dark:text-white">
+                    {isAdminPortal ? 'Masuk ke Konsol Admin' : 'Masuk ke Akun Anda'}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {isAdminPortal
+                      ? 'Hanya Administrator resmi Autosmart yang dapat masuk melalui portal ini.'
+                      : 'Gunakan ID Member atau Username resmi yang diberikan Admin.'}
+                  </p>
                 </div>
-              )}
 
-              <div>
-                <label
-                  htmlFor="login-identifier"
-                  className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
-                >
-                  {isAdminPortal ? 'ID Admin / Username' : 'ID Member / Username'}
-                </label>
-                <div className="relative">
-                  {isAdminPortal ? (
-                    <ShieldCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5DB9EA]" />
-                  ) : (
-                    <UserCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  )}
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={
-                      isAdminPortal
-                        ? 'Contoh: muhammad atau ADMIN-0001'
-                        : 'Contoh: ASM-2026-0001 atau username'
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
-                  />
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-[#ED1F25]/30 bg-[#ED1F25]/5 px-3.5 py-2.5 text-xs font-medium text-[#ED1F25] dark:bg-red-950/40 dark:text-red-300"
+                  >
+                    {errorMsg}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="login-identifier"
+                    className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                  >
+                    {isAdminPortal ? 'ID Admin / Username' : 'ID Member / Username'}
+                  </label>
+                  <div className="relative">
+                    {isAdminPortal ? (
+                      <ShieldCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5DB9EA]" />
+                    ) : (
+                      <UserCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    )}
+                    <input
+                      id="login-identifier"
+                      type="text"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder={
+                        isAdminPortal
+                          ? 'Contoh: muhammad atau ADMIN-0001'
+                          : 'Contoh: ASM-2026-0001 atau username'
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                <div>
+                  <label
+                    htmlFor="login-password"
+                    className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                  >
+                    {isAdminPortal ? 'Password Admin' : 'Password'}
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Masukkan password Anda"
+                      className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-lg bg-[#ED1F25] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
                 >
-                  {isAdminPortal ? 'Password Admin' : 'Password'}
-                </label>
-                <div className="relative">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan password Anda"
-                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500"
-                  />
+                  {loading
+                    ? 'Memverifikasi...'
+                    : isAdminPortal
+                      ? 'Masuk sebagai Admin'
+                      : 'Login'}
+                </button>
+
+                <div className="flex items-start gap-2.5 rounded-xl border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-3.5 text-xs text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#5DB9EA]" />
+                  <span>
+                    {isAdminPortal ? (
+                      <>
+                        Akses konsol diawasi oleh sistem keamanan Autosmart. Kembali ke{' '}
+                        <button
+                          type="button"
+                          onClick={() => handlePortalSwitch('member')}
+                          className="font-semibold text-[#5DB9EA] hover:underline"
+                        >
+                          Portal Login Member
+                        </button>
+                        .
+                      </>
+                    ) : (
+                      <>
+                        Akun hanya diberikan oleh <strong>Admin Autosmart</strong>. Pendaftaran member secara mandiri tidak tersedia.
+                      </>
+                    )}
+                  </span>
+                </div>
+              </form>
+
+              {/* Admin-only Web App /exec URL connector (strictly hidden from Portal Member & locked Portal Admin) */}
+              {isAdminPortal && (
+                <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#35373B] dark:hover:text-slate-200"
+                    onClick={() => setShowExecPanel((prev) => !prev)}
+                    aria-expanded={showExecPanel}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-[#35373B] transition-colors hover:border-[#5DB9EA] dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
                   >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className={`w-full rounded-lg px-4 py-3 text-sm font-semibold text-white transition-colors disabled:opacity-60 ${
-                  isAdminPortal
-                    ? 'bg-[#ED1F25] hover:bg-red-700'
-                    : 'bg-[#ED1F25] hover:bg-red-700'
-                }`}
-              >
-                {loading
-                  ? 'Memverifikasi...'
-                  : isAdminPortal
-                    ? 'Masuk sebagai Admin'
-                    : 'Login'}
-              </button>
-
-              <div className="flex items-start gap-2.5 rounded-xl border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-3.5 text-xs text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#5DB9EA]" />
-                <span>
-                  {isAdminPortal ? (
-                    <>
-                      Akses konsol diawasi oleh sistem keamanan Autosmart. Kembali ke{' '}
-                      <button
-                        type="button"
-                        onClick={() => handlePortalSwitch('member')}
-                        className="font-semibold text-[#5DB9EA] hover:underline"
+                    <span className="inline-flex items-center gap-2">
+                      <Link2 className="h-3.5 w-3.5 text-[#5DB9EA]" />
+                      URL Server Web App (/exec)
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        className={`font-mono-tabular text-[11px] font-semibold ${
+                          isGasConnected
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
                       >
-                        Portal Login Member
-                      </button>
-                      .
-                    </>
-                  ) : (
-                    <>
-                      Akun hanya diberikan oleh <strong>Admin Autosmart</strong>. Pendaftaran member secara mandiri tidak tersedia.
-                    </>
+                        {isGasConnected ? 'Terhubung' : 'Atur URL'}
+                      </span>
+                      {showExecPanel ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showExecPanel && (
+                    <form
+                      onSubmit={handleConnectExecUrl}
+                      className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/70"
+                    >
+                      <label
+                        htmlFor="admin-portal-gas-url"
+                        className="block text-xs font-semibold text-[#35373B] dark:text-slate-200"
+                      >
+                        Tautan Deployment Web App (/exec)
+                      </label>
+                      <input
+                        id="admin-portal-gas-url"
+                        type="url"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={execUrlInput}
+                        onChange={(e) => setExecUrlInput(e.target.value)}
+                        placeholder="https://script.google.com/macros/s/.../exec"
+                        className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-[#35373B] placeholder:text-slate-400 focus:border-[#5DB9EA] focus:outline-none focus:ring-2 focus:ring-[#5DB9EA]/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+
+                      {execError && (
+                        <p className="text-[11px] font-medium text-[#ED1F25] dark:text-red-400">
+                          {execError}
+                        </p>
+                      )}
+                      {execInfo && (
+                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {execInfo}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingExec || !execUrlInput.trim()}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#35373B] px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-[#5DB9EA] dark:text-slate-950 dark:hover:bg-[#4AAEE3]"
+                        >
+                          {savingExec ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <PlugZap className="h-3.5 w-3.5" />
+                          )}
+                          {savingExec ? 'Menghubungkan...' : 'Tes & Simpan URL /exec'}
+                        </button>
+
+                        {activeBrowserGasUrl && (
+                          <button
+                            type="button"
+                            onClick={handleClearBrowserExecUrl}
+                            aria-label="Hapus URL browser"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:border-[#ED1F25] hover:text-[#ED1F25] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </form>
                   )}
-                </span>
-              </div>
-            </form>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
