@@ -1654,8 +1654,26 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         watch: null,
       },
+      plugins: [
+        {
+          name: 'disable-vite-hmr-websocket',
+          enforce: 'post',
+          transform(code: string, id: string) {
+            if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+              return {
+                code: code.replace(
+                  /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+                  'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });'
+                ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);
