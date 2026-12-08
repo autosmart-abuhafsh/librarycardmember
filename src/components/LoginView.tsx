@@ -1,21 +1,15 @@
 import React, { useState } from 'react';
 import {
-  Check,
-  Copy,
-  Database,
-  Download,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
-  PlugZap,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import type { AppSettings, UserProfile } from '../types';
-import { api, setGasWebAppUrl, testGasConnection } from '../services/api';
-import { isValidGasWebAppUrl, OFFICIAL_LOGO_PATH } from '../utils/domain';
-import { GAS_CODE_SCRIPT, GAS_SETUP_SCRIPT } from '../utils/gasTemplates';
+import { api } from '../services/api';
+import { OFFICIAL_LOGO_PATH } from '../utils/domain';
 import { ThemeToggleButton } from '../contexts/ThemeContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useToast } from './ToastContext';
@@ -27,18 +21,14 @@ export function LoginView({
   portalMode,
   needsAdminSetup,
   passcodeRequired,
-  backendNeedsGas,
   onSwitchPortal,
-  onGasConnected,
   onAuthSuccess,
 }: {
   settings: AppSettings;
   portalMode: LoginPortalMode;
   needsAdminSetup: boolean;
   passcodeRequired: boolean;
-  backendNeedsGas: boolean;
   onSwitchPortal: (mode: LoginPortalMode) => void;
-  onGasConnected: () => Promise<void> | void;
   onAuthSuccess: (token: string, user: UserProfile) => void;
 }) {
   const { showToast } = useToast();
@@ -54,12 +44,6 @@ export function LoginView({
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPasscode, setAdminPasscode] = useState('');
-
-  // Vercel / Static Hosting GAS Quick-Connect state
-  const [gasUrlInput, setGasUrlInput] = useState('');
-  const [gasConnecting, setGasConnecting] = useState(false);
-  const [showGasScripts, setShowGasScripts] = useState(false);
-  const [copiedScript, setCopiedScript] = useState<'setup' | 'code' | null>(null);
 
   const isAdminPortal = portalMode === 'admin';
 
@@ -122,53 +106,6 @@ export function LoginView({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleConnectGas = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-    const trimmed = gasUrlInput.trim();
-    if (!isValidGasWebAppUrl(trimmed)) {
-      setErrorMsg('Masukkan URL Web App Google Apps Script HTTPS yang valid (script.google.com).');
-      return;
-    }
-    setGasConnecting(true);
-    try {
-      const testRes = await testGasConnection(trimmed);
-      setGasWebAppUrl(trimmed);
-      showToast(
-        'Google Sheets Terhubung',
-        `Spreadsheet "${testRes.spreadsheetName}" siap disinkronkan.`
-      );
-      await onGasConnected();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal menghubungkan ke Web App Google Apps Script.'
-      );
-    } finally {
-      setGasConnecting(false);
-    }
-  };
-
-  const copyScript = async (which: 'setup' | 'code') => {
-    try {
-      await navigator.clipboard.writeText(which === 'setup' ? GAS_SETUP_SCRIPT : GAS_CODE_SCRIPT);
-      setCopiedScript(which);
-      showToast('Script Disalin', `File ${which}.gs berhasil disalin ke clipboard.`);
-      setTimeout(() => setCopiedScript(null), 2000);
-    } catch {
-      showToast('Gagal Menyalin', 'Silakan unduh file atau salin manual.', 'error');
-    }
-  };
-
-  const downloadScript = (filename: string, content: string) => {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   return (
@@ -269,117 +206,7 @@ export function LoginView({
             </div>
           )}
 
-          {backendNeedsGas ? (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 dark:border-amber-800/60 dark:bg-amber-950/40">
-                <div className="flex items-start gap-2.5">
-                  <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div>
-                    <p className="text-xs font-bold text-[#35373B] dark:text-white">
-                      Hubungkan Backend Google Sheets (Vercel.app)
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                      Portal sedang berjalan dalam mode statis tanpa server lokal. Tempelkan URL Web App Google Apps Script (<code className="font-mono-tabular">code.gs</code>) untuk menyinkronkan akun Admin dan database member.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-[#ED1F25]/30 bg-[#ED1F25]/5 px-3.5 py-2.5 text-xs font-medium text-[#ED1F25] dark:bg-red-950/40 dark:text-red-300"
-                >
-                  {errorMsg}
-                </div>
-              )}
-
-              <form onSubmit={handleConnectGas} className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="login-gas-url"
-                    className="mb-1.5 block text-xs font-semibold text-[#35373B] dark:text-slate-200"
-                  >
-                    URL Web App Google Apps Script
-                  </label>
-                  <input
-                    id="login-gas-url"
-                    type="url"
-                    required
-                    value={gasUrlInput}
-                    onChange={(e) => setGasUrlInput(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                    className="font-mono-tabular w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-[#35373B] focus:border-[#5DB9EA] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={gasConnecting}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#ED1F25] px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
-                >
-                  <PlugZap className="h-4 w-4" />
-                  {gasConnecting ? 'Menghubungkan...' : 'Tes & Hubungkan Google Sheets'}
-                </button>
-              </form>
-
-              <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowGasScripts((prev) => !prev)}
-                  className="text-xs font-semibold text-[#5DB9EA] hover:underline"
-                >
-                  {showGasScripts
-                    ? 'Sembunyikan file setup.gs & code.gs'
-                    : 'Belum deploy Apps Script? Salin / unduh setup.gs & code.gs'}
-                </button>
-
-                {showGasScripts && (
-                  <div className="mt-3 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => copyScript('setup')}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-[#35373B] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    >
-                      {copiedScript === 'setup' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-[#5DB9EA]" />
-                      )}
-                      Salin setup.gs
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyScript('code')}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-[#35373B] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    >
-                      {copiedScript === 'code' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-[#ED1F25]" />
-                      )}
-                      Salin code.gs
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => downloadScript('setup.gs', GAS_SETUP_SCRIPT)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                    >
-                      <Download className="h-3 w-3" />
-                      Unduh setup.gs
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => downloadScript('code.gs', GAS_CODE_SCRIPT)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                    >
-                      <Download className="h-3 w-3" />
-                      Unduh code.gs
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : needsAdminSetup ? (
+          {needsAdminSetup ? (
             <form onSubmit={handleAdminSetup} className="space-y-4">
               <div className="rounded-xl border border-[#5DB9EA]/30 bg-[#EAF6FD]/70 p-3.5 dark:border-[#5DB9EA]/30 dark:bg-sky-950/40">
                 <div className="flex items-start gap-2.5">

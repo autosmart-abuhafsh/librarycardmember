@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import type { AppSettings, UserProfile } from './types';
-import { api, isGasModeActive, setAuthToken, setOnUnauthorized } from './services/api';
+import { api, setAuthToken, setOnUnauthorized } from './services/api';
 import { isAdminPortalPath, OFFICIAL_LOGO_PATH } from './utils/domain';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AdminLayout } from './components/AdminLayout';
@@ -35,7 +35,6 @@ function AppShell() {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
-  const [backendNeedsGas, setBackendNeedsGas] = useState(false);
   const [loginPortal, setLoginPortal] = useState<LoginPortalMode>(() =>
     typeof window !== 'undefined' && isAdminPortalPath(window.location.pathname, window.location.search)
       ? 'admin'
@@ -49,11 +48,8 @@ function AppShell() {
       setSettings(res.settings);
       setNeedsAdminSetup(res.needsAdminSetup);
       setPasscodeRequired(res.passcodeRequired);
-      setBackendNeedsGas(false);
     } catch {
-      // On static hosting (e.g. Vercel.app) without VITE_GAS_WEB_APP_URL set yet,
-      // flag backendNeedsGas so Admin Portal can connect Google Apps Script directly.
-      setBackendNeedsGas(!isGasModeActive());
+      // Keep safe defaults if server is unavailable
     } finally {
       setBootLoading(false);
     }
@@ -93,7 +89,6 @@ function AppShell() {
     setAuthToken(token);
     setCurrentUser(user);
     setNeedsAdminSetup(false);
-    setBackendNeedsGas(false);
     setSplashMode('portal');
   };
 
@@ -148,9 +143,7 @@ function AppShell() {
               portalMode={loginPortal}
               needsAdminSetup={needsAdminSetup}
               passcodeRequired={passcodeRequired}
-              backendNeedsGas={backendNeedsGas}
               onSwitchPortal={handleSwitchPortal}
-              onGasConnected={loadBranding}
               onAuthSuccess={handleAuthSuccess}
             />
           ) : currentUser.role === 'admin' ? (

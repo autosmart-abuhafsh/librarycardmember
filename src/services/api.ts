@@ -176,7 +176,7 @@ async function request<T>(
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     throw new Error(
-      'Backend API tidak tersedia. Jika menggunakan Vercel.app, hubungkan Google Apps Script Web App terlebih dahulu.'
+      'Layanan autentikasi belum terhubung. Silakan hubungi Administrator.'
     );
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
