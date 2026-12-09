@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -128,6 +129,7 @@ function isAdminSetupNeeded(): boolean {
 }
 
 function syncEnvDefaultAdmin(): void {
+  if (!isAdminSetupNeeded()) return;
   const rawUsername = process.env.ADMIN_DEFAULT_USERNAME?.trim() ?? '';
   const rawPassword = process.env.ADMIN_DEFAULT_PASSWORD ?? '';
   if (!rawUsername || rawPassword.length < 6) return;
@@ -138,17 +140,6 @@ function syncEnvDefaultAdmin(): void {
   const now = new Date().toISOString();
   const joinDate = now.slice(0, 10);
   const passwordHash = hashPassword(rawPassword);
-
-  const existing = db
-    .prepare("SELECT * FROM users WHERE LOWER(username) = ? OR memberId = 'ADMIN-0001' LIMIT 1")
-    .get(username) as DbUserRow | undefined;
-
-  if (existing) {
-    db.prepare(
-      "UPDATE users SET username = ?, passwordHash = ?, role = 'admin', status = 'Active', updatedAt = ? WHERE uid = ?"
-    ).run(username, passwordHash, now, existing.uid);
-    return;
-  }
 
   const uid = `usr-${crypto.randomUUID()}`;
   db.prepare(`
@@ -162,7 +153,23 @@ function syncEnvDefaultAdmin(): void {
   ensureMemberCardForUser(sanitizeUser(createdRow));
 }
 
+function seedInitialPortalSecurityFromEnv(): void {
+  const initialPasscode = process.env.ADMIN_PORTAL_INITIAL_PASSCODE?.trim() ?? '';
+  const initialPin = process.env.ADMIN_PORTAL_INITIAL_PIN?.trim() ?? '';
+
+  if (initialPasscode && !getStoredAdminPortalPasscodeHash()) {
+    setStoredAdminPortalPasscodeHash(hashPassword(initialPasscode));
+  }
+  if (/^\d{6}$/.test(initialPin) && !getStoredAdminPortalPinHash()) {
+    setStoredAdminPortalPinHash(hashPassword(initialPin));
+  }
+  if ((initialPasscode || /^\d{6}$/.test(initialPin)) && getStoredAdminPortalLockEnabled() === null) {
+    setStoredAdminPortalLockEnabled(true);
+  }
+}
+
 syncEnvDefaultAdmin();
+seedInitialPortalSecurityFromEnv();
 
 function getActiveServerGasConfig(): {
   url: string;
