@@ -404,6 +404,11 @@ function hasValidPortalGateHeader(req: Request): boolean {
   return Boolean(portalToken && verifyPortalGateToken(portalToken, SESSION_SECRET));
 }
 
+function isUnknownGasActionError(body: Record<string, unknown> | undefined): boolean {
+  const err = typeof body?.error === 'string' ? body.error : '';
+  return /action api tidak dikenali/i.test(err);
+}
+
 app.post('/api/admin/portal-unlock', async (req: Request, res: Response) => {
   const gate = getPortalPasscodeConfig();
   const activeGas = getActiveServerGasConfig();
@@ -439,10 +444,11 @@ app.post('/api/admin/portal-unlock', async (req: Request, res: Response) => {
       payload: { passcode, pin },
     });
     if (upstream.status !== 200) {
-      res.status(upstream.status).json(upstream.body);
-      return;
-    }
-    if (typeof upstream.body.portalToken === 'string') {
+      if (!isUnknownGasActionError(upstream.body)) {
+        res.status(upstream.status).json(upstream.body);
+        return;
+      }
+    } else if (typeof upstream.body.portalToken === 'string') {
       gasToken = upstream.body.portalToken;
     }
   }
@@ -456,6 +462,7 @@ app.post('/api/admin/portal-unlock', async (req: Request, res: Response) => {
 app.get('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: AuthedRequest, res: Response) => {
   const activeGas = getActiveServerGasConfig();
   const gate = getPortalPasscodeConfig();
+  let gasNeedsCodeUpdate = false;
   if (activeGas.url) {
     const header = req.headers.authorization;
     const token =
@@ -481,6 +488,9 @@ app.get('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: Authed
       });
       return;
     }
+    if (upstream.status !== 200 && isUnknownGasActionError(upstream.body)) {
+      gasNeedsCodeUpdate = true;
+    }
   }
 
   res.json({
@@ -492,6 +502,7 @@ app.get('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: Authed
       passcodeLockedByEnv: gate.passcodeLockedByEnv,
       pinLockedByEnv: gate.pinLockedByEnv,
     },
+    ...(gasNeedsCodeUpdate ? { gasNeedsCodeUpdate: true } : {}),
   });
 });
 
@@ -524,13 +535,14 @@ app.put('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: Authed
   setStoredAdminPortalLockEnabled(enabled);
 
   const activeGas = getActiveServerGasConfig();
+  let gasNeedsCodeUpdate = false;
   if (activeGas.url) {
     const header = req.headers.authorization;
     const token =
       typeof header === 'string' && header.startsWith('Bearer ')
         ? header.slice('Bearer '.length).trim()
         : '';
-    await forwardRequestToGas({
+    const upstream = await forwardRequestToGas({
       gasUrl: activeGas.url,
       action: 'admin_update_portal_security',
       token,
@@ -540,9 +552,12 @@ app.put('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: Authed
         ...(newPin ? { pin: newPin } : {}),
       },
     });
+    if (upstream.status !== 200 && isUnknownGasActionError(upstream.body)) {
+      gasNeedsCodeUpdate = true;
+    }
   }
 
-  if (req.authUser && !activeGas.url) {
+  if (req.authUser && (!activeGas.url || gasNeedsCodeUpdate)) {
     logActivity({
       userId: req.authUser.uid,
       userName: req.authUser.fullName,
@@ -562,6 +577,7 @@ app.put('/api/admin/portal-security', requireLocalOrGasAdmin, async (req: Authed
       passcodeLockedByEnv: next.passcodeLockedByEnv,
       pinLockedByEnv: next.pinLockedByEnv,
     },
+    ...(gasNeedsCodeUpdate ? { gasNeedsCodeUpdate: true } : {}),
   });
 });
 

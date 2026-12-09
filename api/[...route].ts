@@ -569,10 +569,12 @@ export default async function handler(
         payload: { passcode, pin },
       });
       if (upstreamUnlock.status !== 200) {
-        sendJson(res, upstreamUnlock.status, upstreamUnlock.body);
-        return;
-      }
-      if (typeof upstreamUnlock.body.portalToken === 'string') {
+        const errMsg = typeof upstreamUnlock.body?.error === 'string' ? upstreamUnlock.body.error : '';
+        if (!/action api tidak dikenali/i.test(errMsg)) {
+          sendJson(res, upstreamUnlock.status, upstreamUnlock.body);
+          return;
+        }
+      } else if (typeof upstreamUnlock.body.portalToken === 'string') {
         gasToken = upstreamUnlock.body.portalToken;
       }
     }
@@ -774,6 +776,21 @@ export default async function handler(
         token,
       });
       if (upstream.status !== 200) {
+        const errMsg = typeof upstream.body?.error === 'string' ? upstream.body.error : '';
+        if (/action api tidak dikenali/i.test(errMsg)) {
+          sendJson(res, 200, {
+            security: {
+              enabled: portalGateRequired,
+              hasPasscode: portalPasscodeRequired,
+              hasPin: portalPinRequired,
+              managedByEnv: true,
+              passcodeLockedByEnv: portalPasscodeRequired,
+              pinLockedByEnv: portalPinRequired,
+            },
+            gasNeedsCodeUpdate: true,
+          });
+          return;
+        }
         sendJson(res, upstream.status, upstream.body);
         return;
       }
@@ -798,6 +815,14 @@ export default async function handler(
         payload: body,
       });
       if (upstream.status !== 200) {
+        const errMsg = typeof upstream.body?.error === 'string' ? upstream.body.error : '';
+        if (/action api tidak dikenali/i.test(errMsg)) {
+          sendJson(res, 400, {
+            error:
+              'Script Google Apps Script (code.gs) yang aktif masih versi lama. Salin ulang file code.gs terbaru dari tab Integrasi GAS & Google Sheets lalu Deploy ulang, atau atur ADMIN_PORTAL_PASSCODE & ADMIN_PORTAL_PIN di Vercel.',
+          });
+          return;
+        }
         sendJson(res, upstream.status, upstream.body);
         return;
       }

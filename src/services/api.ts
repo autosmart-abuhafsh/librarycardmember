@@ -247,20 +247,36 @@ export interface PortalSecurityResponse {
     passcodeLockedByEnv?: boolean;
     pinLockedByEnv?: boolean;
   };
+  gasNeedsCodeUpdate?: boolean;
+}
+
+function isUnknownGasActionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /action api tidak dikenali/i.test(msg);
 }
 
 export const api = {
   getPublicBranding: async () => {
-    const [brandingRes, healthMeta] = await Promise.all([
-      request<BrandingResponse>('/api/public/branding', {
-        gasAction: 'public_branding',
-      }),
-      getGasWebAppUrl()
-        ? fetch('/api/health')
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-    ]);
+    const localGasUrl = getGasWebAppUrl();
+    const healthMeta = localGasUrl
+      ? await fetch('/api/health')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : null;
+
+    if (
+      localGasUrl &&
+      healthMeta &&
+      typeof healthMeta === 'object' &&
+      (healthMeta as { gasConfigured?: boolean }).gasConfigured === true
+    ) {
+      // Server proxy already manages GAS across all devices; clear redundant browser override
+      setGasWebAppUrl('');
+    }
+
+    const brandingRes = await request<BrandingResponse>('/api/public/branding', {
+      gasAction: 'public_branding',
+    });
 
     if (
       brandingRes.backendMode === 'gas-proxy' ||
@@ -292,33 +308,69 @@ export const api = {
     return brandingRes;
   },
 
-  unlockAdminPortal: (passcode: string, pin = '') =>
-    request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-unlock', {
-      method: 'POST',
-      body: JSON.stringify({ passcode, pin }),
-      gasAction: 'portal_unlock',
-      gasPayload: { passcode, pin },
-      skipUnauthorizedLogout: true,
-    }),
+  unlockAdminPortal: async (passcode: string, pin = '') => {
+    try {
+      return await request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-unlock', {
+        method: 'POST',
+        body: JSON.stringify({ passcode, pin }),
+        gasAction: 'portal_unlock',
+        gasPayload: { passcode, pin },
+        skipUnauthorizedLogout: true,
+      });
+    } catch (err) {
+      if (getGasWebAppUrl() && isUnknownGasActionError(err)) {
+        return request<{ unlocked: boolean; portalToken: string }>('/api/admin/portal-unlock', {
+          method: 'POST',
+          body: JSON.stringify({ passcode, pin }),
+          skipUnauthorizedLogout: true,
+        });
+      }
+      throw err;
+    }
+  },
 
-  getAdminPortalSecurity: () =>
-    request<PortalSecurityResponse>('/api/admin/portal-security', {
-      gasAction: 'admin_get_portal_security',
-      skipUnauthorizedLogout: true,
-    }),
+  getAdminPortalSecurity: async () => {
+    try {
+      return await request<PortalSecurityResponse>('/api/admin/portal-security', {
+        gasAction: 'admin_get_portal_security',
+        skipUnauthorizedLogout: true,
+      });
+    } catch (err) {
+      if (getGasWebAppUrl() && isUnknownGasActionError(err)) {
+        const res = await request<PortalSecurityResponse>('/api/admin/portal-security', {
+          skipUnauthorizedLogout: true,
+        });
+        return { ...res, gasNeedsCodeUpdate: true };
+      }
+      throw err;
+    }
+  },
 
-  updateAdminPortalSecurity: (payload: {
+  updateAdminPortalSecurity: async (payload: {
     enabled?: boolean;
     passcode?: string;
     pin?: string;
-  }) =>
-    request<PortalSecurityResponse>('/api/admin/portal-security', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-      gasAction: 'admin_update_portal_security',
-      gasPayload: payload,
-      skipUnauthorizedLogout: true,
-    }),
+  }) => {
+    try {
+      return await request<PortalSecurityResponse>('/api/admin/portal-security', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        gasAction: 'admin_update_portal_security',
+        gasPayload: payload,
+        skipUnauthorizedLogout: true,
+      });
+    } catch (err) {
+      if (getGasWebAppUrl() && isUnknownGasActionError(err)) {
+        const res = await request<PortalSecurityResponse>('/api/admin/portal-security', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+          skipUnauthorizedLogout: true,
+        });
+        return { ...res, gasNeedsCodeUpdate: true };
+      }
+      throw err;
+    }
+  },
 
   testPortalGasUrl: (gasUrl: string) =>
     request<GasTestResult>('/api/admin/portal-gas-test', {

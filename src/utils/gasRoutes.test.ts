@@ -292,6 +292,35 @@ test('Vercel serverless handler returns 503 JSON when GAS_WEB_APP_URL is unset a
     await handler(unlockedLogin.req as never, unlockedLogin.res as never);
     assert.equal(unlockedLogin.getResult().status, 200);
     assert.equal((capture.body?.payload as Record<string, unknown> | undefined)?.portalToken, 'gas-portal-tok');
+
+    // 6. Legacy GAS deployment returning 404 "Action API tidak dikenali: portal_unlock" still unlocks after server verification
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const reqBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      if (reqBody.action === 'portal_unlock') {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            status: 404,
+            error: 'Action API tidak dikenali: portal_unlock',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, status: 200, data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const legacyUnlock = createMockReqRes('POST', '/api/admin/portal-unlock', {
+      passcode: 'test-passcode',
+      pin: '123456',
+    });
+    await handler(legacyUnlock.req as never, legacyUnlock.res as never);
+    const legacyResult = legacyUnlock.getResult();
+    assert.equal(legacyResult.status, 200);
+    assert.equal(legacyResult.json.unlocked, true);
+    assert.ok(typeof legacyResult.json.portalToken === 'string' && legacyResult.json.portalToken.length > 10);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevGas === undefined) delete process.env.GAS_WEB_APP_URL;

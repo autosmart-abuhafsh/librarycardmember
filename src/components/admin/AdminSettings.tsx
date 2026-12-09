@@ -74,6 +74,7 @@ export function AdminSettings({
   const [hasMfaPin, setHasMfaPin] = useState(false);
   const [passcodeLockedByEnv, setPasscodeLockedByEnv] = useState(false);
   const [pinLockedByEnv, setPinLockedByEnv] = useState(false);
+  const [gasNeedsCodeUpdate, setGasNeedsCodeUpdate] = useState(false);
   const [mfaPasscodeInput, setMfaPasscodeInput] = useState('');
   const [showMfaPasscode, setShowMfaPasscode] = useState(false);
   const [mfaPinInput, setMfaPinInput] = useState('');
@@ -103,13 +104,14 @@ export function AdminSettings({
       });
     api
       .getAdminPortalSecurity()
-      .then(({ security }) => {
+      .then(({ security, gasNeedsCodeUpdate: needsUpdate }) => {
         if (!cancelled) {
           setMfaEnabled(security.enabled);
           setHasMfaPasscode(security.hasPasscode);
           setHasMfaPin(security.hasPin);
           setPasscodeLockedByEnv(Boolean(security.passcodeLockedByEnv));
           setPinLockedByEnv(Boolean(security.pinLockedByEnv));
+          setGasNeedsCodeUpdate(Boolean(needsUpdate));
         }
       })
       .catch(() => {
@@ -179,7 +181,7 @@ export function AdminSettings({
     }
     setMfaSaving(true);
     try {
-      const { security } = await api.updateAdminPortalSecurity({
+      const { security, gasNeedsCodeUpdate: needsUpdate } = await api.updateAdminPortalSecurity({
         enabled: mfaEnabled,
         ...(trimmedPass ? { passcode: trimmedPass } : {}),
         ...(trimmedPin ? { pin: trimmedPin } : {}),
@@ -187,6 +189,7 @@ export function AdminSettings({
       setMfaEnabled(security.enabled);
       setHasMfaPasscode(security.hasPasscode);
       setHasMfaPin(security.hasPin);
+      setGasNeedsCodeUpdate(Boolean(needsUpdate));
       setMfaPasscodeInput('');
       setMfaPinInput('');
       showToast(
@@ -711,6 +714,12 @@ export function AdminSettings({
               {(passcodeLockedByEnv || pinLockedByEnv) && (
                 <p className="rounded-lg border border-[#5DB9EA]/25 bg-[#EAF6FD]/60 p-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-[#5DB9EA]/25 dark:bg-sky-950/35 dark:text-slate-300">
                   Variabel environment server (<code className="font-mono-tabular">ADMIN_PORTAL_PASSCODE</code> / <code className="font-mono-tabular">ADMIN_PORTAL_PIN</code>) aktif mengunci nilai di server.
+                </p>
+              )}
+
+              {gasNeedsCodeUpdate && (
+                <p className="rounded-lg border border-amber-300/60 bg-amber-50/70 p-2.5 text-[11px] leading-relaxed text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  Kunci MFA &amp; PIN aktif di server. Agar tersinkron langsung di Google Apps Script saat dipakai di Vercel/perangkat lain, perbarui file <code className="font-mono-tabular">code.gs</code> dari tab Integrasi GAS &amp; Google Sheets lalu Deploy ulang.
                 </p>
               )}
 

@@ -154,7 +154,10 @@ export function LoginView({
 
       setGasWebAppUrl(trimmed);
       try {
-        await api.savePortalGasUrl(trimmed);
+        const saved = await api.savePortalGasUrl(trimmed);
+        if (saved.configured && (saved.mode === 'server-db' || saved.mode === 'env')) {
+          setGasWebAppUrl('');
+        }
       } catch {
         // Static/Vercel hosts rely on GAS_WEB_APP_URL env var; browser URL stays active here
       }
